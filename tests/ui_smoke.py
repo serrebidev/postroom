@@ -131,6 +131,10 @@ def selecting_does_not_mark_read(win):
     check("just selecting leaves it unread", "\\seen" not in bob)
     win.msg_view.emit("activate", 2)  # Enter
     check("Enter moves to the reading pane", focus_name(win) == "reading", focus_name(win))
+    if win.web:
+        check("plain mail opens in the web document", win.web.has_focus())
+    buf = win.body.get_buffer()
+    check("text reader starts on the body", buf.props.cursor_position == body_text(win).index("Count me in."))
 
 
 @step(500)
@@ -171,6 +175,7 @@ def html_mode(win):
         win._show_reader("text")  # Exercise the fallback on machines with WebKit too.
     buf = win.body.get_buffer()
     with patch("postroom.ui.pickers.open_link") as launch:
+        buf.place_cursor(buf.get_start_iter())
         check("Enter on header passes through", not win._reading_key(Gdk.KEY_Return, 0))
         buf.place_cursor(buf.get_iter_at_offset(body_text(win).index("Read more") + 2))
         check("Enter opens link", win._reading_key(Gdk.KEY_Return, 0))

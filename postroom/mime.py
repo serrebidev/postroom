@@ -420,7 +420,7 @@ def _without_page_tags(html: str) -> str:
         html = cleaned
 
 
-def reading_page(header: str, pm: ParsedMessage) -> str:
+def reading_page(header: str, pm: ParsedMessage, *, focus_body: bool = False) -> str:
     """Build a local document from the same text as the reader. Never embed sender markup."""
     esc = html_lib.escape
     parts = [
@@ -430,15 +430,17 @@ def reading_page(header: str, pm: ParsedMessage) -> str:
         '<meta name="referrer" content="no-referrer">'
         '<style>body{font:1rem sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;'
         'color-scheme:light dark;margin:8px 12px}</style>'
-        '<body tabindex="-1" autofocus><p style="margin:0">',
-        esc(header),
+        '<body><p style="margin:0">',
+        esc(header.rstrip("\n")),
+        # Focus the paragraph itself so Linda starts here and Up reaches the subject.
+        '</p><p tabindex="-1" autofocus>' if focus_body else '</p><p>',
     ]
     pos = 0
     for start, end, url in pm.link_ranges:
         parts.append(esc(pm.text[pos:start]))
         parts.append(f'<a href="{esc(url)}">{esc(pm.text[start:end])}</a>')
         pos = end
-    parts.append(esc(pm.text[pos:]))
+    parts.append(esc(pm.text[pos:] if pm.text else "(This message has no text.)"))
     parts.append("</p></body>")
     return "".join(parts)
 

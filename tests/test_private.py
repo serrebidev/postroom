@@ -45,8 +45,9 @@ class PrivateTests(unittest.TestCase):
                         b'<img src="https://tracker.example/pixel"><script>bad()</script>'
                         b'<a href="javascript:bad()">ignore</a>'
                         b'<a href="https://example.org/?a=1&amp;b=2">A &amp; B</a>')
-        page = mime.reading_page("Subject: <img>\n\n", pm)
-        self.assertIn("Subject: &lt;img&gt;", page)
+        self.assertNotIn("autofocus", mime.reading_page("Subject: preview\n", pm))
+        page = mime.reading_page("Subject: <img>\n", pm, focus_body=True)
+        self.assertIn('Subject: &lt;img&gt;</p><p tabindex="-1" autofocus>ignore', page)
         self.assertIn('<a href="https://example.org/?a=1&amp;b=2">A &amp; B</a>', page)
         self.assertEqual(page.count("<a "), 1)
         self.assertNotIn("tracker.example", page)

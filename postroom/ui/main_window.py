@@ -226,7 +226,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.msg_view = Gtk.ListView(model=self.msg_sel, factory=f,
                                     tab_behavior=Gtk.ListTabBehavior.ITEM)
         set_label(self.msg_view, "Messages")
-        self.msg_view.connect("activate", lambda *_: self.focus_reading())
+        self.msg_view.connect("activate", self._open_selected)
         self.msg_typeahead = TypeAhead(self.msg_view, self.msg_sel,
                                        lambda row: row.get_item().message.sender)
         self._keys(self.msg_view, self._message_key)
@@ -789,6 +789,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self._show_timer = GLib.timeout_add(120, self._show_selected)
 
     # ===== reading pane =====================================================================
+    def _open_selected(self, *_):
+        # Enter can arrive before the delayed preview catches up with the selection.
+        if self._show_timer:
+            GLib.source_remove(self._show_timer)
+            self._show_selected()
+        self.focus_reading()
+
     def _show_selected(self):
         self._show_timer = 0
         it = self._selected_item()
@@ -833,15 +840,16 @@ class MainWindow(Gtk.ApplicationWindow):
         if m.date_ts:
             lines.append("Date: " + time.strftime("%A, %B %-d, %Y, %-I:%M %p", time.localtime(m.date_ts)))
         lines.append(f"Subject: {pm.subject or '(no subject)'}")
-        header = "\n".join(lines) + "\n\n"
-        self._body_start = len(header)
+        header = "\n".join(lines) + "\n"
+        self._header = header
         text = header + (pm.text or "(This message has no text.)") + "\n"
         buf = self.body.get_buffer()
         buf.set_text(text)
-        buf.place_cursor(buf.get_start_iter())
-        self.body.scroll_to_iter(buf.get_start_iter(), 0, False, 0, 0)
+        start = buf.get_iter_at_offset(len(header))
+        buf.place_cursor(start)
+        self.body.scroll_to_iter(start, 0, False, 0, 0)
         set_description(self.body, f"{len(pm.links)} links" if pm.links else "")
-        if WebKit and pm.link_ranges:
+        if WebKit:
             if self.web is None:
                 settings = WebKit.Settings(enable_javascript=False, auto_load_images=False,
                                            enable_tabs_to_links=True, enable_caret_browsing=True)
@@ -851,9 +859,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.web.connect("notify::has-focus", self._web_focus)
                 self._keys(self.web, self._reading_key)
                 self.reader.add_named(self.web, "web")
-            self._page = mime.reading_page(header, pm)
-            self.web.load_html(self._page, None)
             self._show_reader("web")
+            if not self.web.has_focus():
+                # Autofocus in an unfocused preview steals Linda's browse cursor from the list.
+                self.web.load_html(mime.reading_page(header, pm), None)
         self.att_list.remove_all()
         for att in pm.attachments:
             row = Gtk.ListBoxRow()
@@ -880,7 +889,7 @@ class MainWindow(Gtk.ApplicationWindow):
         # Loading while focused lets WebKit report document focus to AT-SPI.
         # Otherwise Linda only sees the surrounding GTK panel until the first Tab.
         if view.has_focus() and self.shown:
-            view.load_html(self._page, None)
+            view.load_html(mime.reading_page(self._header, self.shown[1], focus_body=True), None)
 
     def _navigation(self, view, decision, kind):
         if kind == WebKit.PolicyDecisionType.RESPONSE:
@@ -931,7 +940,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if (keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods(state)
                 and self.shown and focus_within(self, self.body)):
             buf = self.body.get_buffer()
-            pos = buf.get_iter_at_mark(buf.get_insert()).get_offset() - self._body_start
+            pos = buf.get_iter_at_mark(buf.get_insert()).get_offset() - len(self._header)
             for start, end, url in self.shown[1].link_ranges:
                 if start <= pos < end:
                     from .pickers import open_link

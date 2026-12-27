@@ -133,7 +133,7 @@ F10: menu bar.  Shift+F10 or the Menu key: actions for the selected message
 Folder tree and message list
 Up / Down: move.  Right: expand, or step into.  Left: collapse, or go to the parent
 Type letters: jump to a folder or sender starting with them
-Enter in the message list: read the message in the reading pane
+Enter in the message list: start at the message body. Press Up for the subject and other headers.
 Enter on a link in the message text: open the link
 With WebKitGTK, Tab and Shift+Tab move between links. In Linda browse mode use K and Shift+K.
 Escape in the reading pane: back to the message list

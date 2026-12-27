@@ -15,6 +15,7 @@ os.environ.setdefault("GTK_A11Y", "atspi")
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from postroom import autostart, passwords, sending, session, sounds  # noqa: E402
@@ -163,7 +164,11 @@ def links_and_html(win):
 def html_mode(win):
     check("formatted version as text", "Read more" in body_text(win), body_text(win)[-120:])
     check("link found", win.shown and win.shown[1].links[0].url == "https://example.com/5")
-    win.body.grab_focus()
+    win.focus_reading()
+    if win.web:
+        check("web document receives focus", win.web.has_focus())
+        check("sender scripts disabled", not win.web.get_settings().get_enable_javascript())
+        win._show_reader("text")  # Exercise the fallback on machines with WebKit too.
     buf = win.body.get_buffer()
     with patch("postroom.ui.pickers.open_link") as launch:
         check("Enter on header passes through", not win._reading_key(Gdk.KEY_Return, 0))

@@ -40,6 +40,20 @@ class PrivateTests(unittest.TestCase):
         self.assertNotIn("acct1", json.loads(passwords._file().read_text()))
         self.assertNotIn("old-password", passwords._file().read_text())
 
+    def test_reading_page_only_uses_visible_text_and_safe_links(self):
+        pm = mime.parse(b'Content-Type: text/html\r\n\r\n'
+                        b'<img src="https://tracker.example/pixel"><script>bad()</script>'
+                        b'<a href="javascript:bad()">ignore</a>'
+                        b'<a href="https://example.org/?a=1&amp;b=2">A &amp; B</a>')
+        page = mime.reading_page("Subject: <img>\n\n", pm)
+        self.assertIn("Subject: &lt;img&gt;", page)
+        self.assertIn('<a href="https://example.org/?a=1&amp;b=2">A &amp; B</a>', page)
+        self.assertEqual(page.count("<a "), 1)
+        self.assertNotIn("tracker.example", page)
+        self.assertNotIn("bad()", page)
+        self.assertIn("default-src 'none'", page)
+        self.assertIn('http-equiv="x-dns-prefetch-control" content="off"', page)
+
     def test_browser_page_does_not_look_links_up_ahead(self):
         page = mime.browser_page(mime.parse(
             b"Content-Type: text/html\r\n\r\n<a href='https://tracker.example/x'>hi</a>"))

@@ -4,7 +4,14 @@ from __future__ import annotations
 import logging
 import time
 
+import gi
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
+
+try:
+    gi.require_version("WebKit", "6.0")
+    from gi.repository import WebKit
+except (ImportError, ValueError):
+    WebKit = None
 
 from .. import autostart, credentials, folder_tree, mime, passwords, sounds, threads
 from ..config import APP_NAME, Account, cache_dir
@@ -260,7 +267,10 @@ class MainWindow(Gtk.ApplicationWindow):
         set_label(self.body, "Message")
         self._keys(self.body, self._reading_key)
         self._keys(self.att_list, self._reading_key)
-        reading.append(Gtk.ScrolledWindow(child=self.body, vexpand=True))
+        self.reader = Gtk.Stack(vexpand=True)
+        self.reader.add_named(Gtk.ScrolledWindow(child=self.body), "text")
+        self.web = None
+        reading.append(self.reader)
         right.set_end_child(reading)
         fc = Gtk.EventControllerFocus()
         fc.connect("enter", lambda *_: self._opened())
@@ -404,6 +414,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         if mods(state) & ~Gdk.ModifierType.SHIFT_MASK:
             return False
+        if self.web and self.web.has_focus():
+            return False  # WebKit tabs through the links before leaving the document.
         back = keyval == Gdk.KEY_ISO_Left_Tab or bool(state & Gdk.ModifierType.SHIFT_MASK)
         before = self.get_focus()
         moved = self.child_focus(Gtk.DirectionType.TAB_BACKWARD if back else Gtk.DirectionType.TAB_FORWARD)
@@ -790,6 +802,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.shown = None
         # Until this message arrives, don't leave the one before it on show: it would be read
         # out, and its attachments saved, as if they were this message's.
+        self._show_reader("text")
         self.body.get_buffer().set_text("Loading message…")
         set_description(self.body, "")
         self.att_list.remove_all()
@@ -828,6 +841,19 @@ class MainWindow(Gtk.ApplicationWindow):
         buf.place_cursor(buf.get_start_iter())
         self.body.scroll_to_iter(buf.get_start_iter(), 0, False, 0, 0)
         set_description(self.body, f"{len(pm.links)} links" if pm.links else "")
+        if WebKit and pm.link_ranges:
+            if self.web is None:
+                settings = WebKit.Settings(enable_javascript=False, auto_load_images=False,
+                                           enable_tabs_to_links=True, enable_caret_browsing=True)
+                self.web = WebKit.WebView(settings=settings,
+                                          network_session=WebKit.NetworkSession.new_ephemeral())
+                self.web.connect("decide-policy", self._navigation)
+                self.web.connect("notify::has-focus", self._web_focus)
+                self._keys(self.web, self._reading_key)
+                self.reader.add_named(self.web, "web")
+            self._page = mime.reading_page(header, pm)
+            self.web.load_html(self._page, None)
+            self._show_reader("web")
         self.att_list.remove_all()
         for att in pm.attachments:
             row = Gtk.ListBoxRow()
@@ -843,6 +869,32 @@ class MainWindow(Gtk.ApplicationWindow):
             self.focus_reading()
         if focus_within(self, self.reading_pane):
             self._opened()
+
+    def _show_reader(self, name):
+        focused = focus_within(self, self.reader)
+        self.reader.set_visible_child_name(name)
+        if focused:
+            self.focus_reading()
+
+    def _web_focus(self, view, _prop):
+        # Loading while focused lets WebKit report document focus to AT-SPI.
+        # Otherwise Linda only sees the surrounding GTK panel until the first Tab.
+        if view.has_focus() and self.shown:
+            view.load_html(self._page, None)
+
+    def _navigation(self, view, decision, kind):
+        if kind == WebKit.PolicyDecisionType.RESPONSE:
+            return False
+        action = decision.get_navigation_action()
+        uri = action.get_request().get_uri()
+        if uri == "about:blank" and action.get_navigation_type() == WebKit.NavigationType.OTHER:
+            return False
+        decision.ignore()
+        if (self.shown and action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED
+                and uri.lower().startswith(("http://", "https://", "mailto:"))):
+            from .pickers import open_link
+            open_link(self, uri)
+        return True
 
     def _body_failed(self, m: Message, e: Exception):
         from ..imap import MessageGone
@@ -870,6 +922,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _clear_reading(self):
         self.shown_key = None
         self.shown = None
+        self._show_reader("text")
         self.body.get_buffer().set_text("")
         self.att_list.remove_all()
         self.att_box.set_visible(False)
@@ -935,7 +988,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self.say("This account's Inbox hasn't loaded yet")
 
     def focus_reading(self):
-        self.body.grab_focus()
+        if self.reader.get_visible_child_name() == "web":
+            self.web.grab_focus()
+        else:
+            self.body.grab_focus()
 
     def focus_attachments(self):
         row = self.att_list.get_row_at_index(0)

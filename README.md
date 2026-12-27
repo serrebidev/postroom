@@ -14,6 +14,12 @@ Built with GTK 4 and Python, and designed for Cthulhu and other AT-SPI screen re
 It needs Python 3, GTK 4, PyGObject and libsecret, which are all standard on Arch
 (`gtk4 python-gobject libsecret`). To install it as a package, see Installing below.
 
+With WebKitGTK 6.0 installed, messages with links open as documents in the reading pane.
+Linda users can use K and Shift+K in browse mode to move between links. Tab and Shift+Tab
+also move between links. Press Enter to open one or Escape to return to the message list.
+Postroom builds the document from text and links, without loading sender scripts or images.
+Without WebKitGTK, use Enter on a URL or link label in the text, or Ctrl+Shift+O for the link list.
+
 The first time it starts, the Add Account window opens. The Account type combo box
 offers Find from email address, Gmail, Outlook / Microsoft 365, Yahoo, AOL, Fastmail,
 iCloud, and Other. Other lets you enter custom IMAP and SMTP servers. Provider

@@ -420,6 +420,29 @@ def _without_page_tags(html: str) -> str:
         html = cleaned
 
 
+def reading_page(header: str, pm: ParsedMessage) -> str:
+    """Build a local document from the same text as the reader. Never embed sender markup."""
+    esc = html_lib.escape
+    parts = [
+        '<!doctype html><meta charset="utf-8"><title>Message</title>'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+        '<meta http-equiv="x-dns-prefetch-control" content="off">'
+        '<meta name="referrer" content="no-referrer">'
+        '<style>body{font:1rem sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;'
+        'color-scheme:light dark;margin:8px 12px}</style>'
+        '<body tabindex="-1" autofocus><p style="margin:0">',
+        esc(header),
+    ]
+    pos = 0
+    for start, end, url in pm.link_ranges:
+        parts.append(esc(pm.text[pos:start]))
+        parts.append(f'<a href="{esc(url)}">{esc(pm.text[start:end])}</a>')
+        pos = end
+    parts.append(esc(pm.text[pos:]))
+    parts.append("</p></body>")
+    return "".join(parts)
+
+
 def browser_page(pm: ParsedMessage) -> str:
     """A web page of a message, for reading in a browser: the sender's HTML if there is any,
     otherwise the plain text, under a heading with the subject and who it is from. The

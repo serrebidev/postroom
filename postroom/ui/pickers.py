@@ -135,6 +135,7 @@ Up / Down: move.  Right: expand, or step into.  Left: collapse, or go to the par
 Type letters: jump to a folder or sender starting with them
 Enter in the message list: read the message in the reading pane
 Enter on a link in the message text: open the link
+With WebKitGTK, Tab and Shift+Tab move between links. In Linda browse mode use K and Shift+K.
 Escape in the reading pane: back to the message list
 
 Messages

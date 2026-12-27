@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import traceback
+from unittest.mock import patch
 
 os.environ["POSTROOM_PROFILE"] = tempfile.mkdtemp()
 os.environ["POSTROOM_NO_KEYRING"] = "1"
@@ -162,6 +163,14 @@ def links_and_html(win):
 def html_mode(win):
     check("formatted version as text", "Read more" in body_text(win), body_text(win)[-120:])
     check("link found", win.shown and win.shown[1].links[0].url == "https://example.com/5")
+    win.body.grab_focus()
+    buf = win.body.get_buffer()
+    with patch("postroom.ui.pickers.open_link") as launch:
+        check("Enter on header passes through", not win._reading_key(Gdk.KEY_Return, 0))
+        buf.place_cursor(buf.get_iter_at_offset(body_text(win).index("Read more") + 2))
+        check("Enter opens link", win._reading_key(Gdk.KEY_Return, 0))
+        launch.assert_called_once_with(win, "https://example.com/5")
+    win.focus_messages()
     win.lookup_action("prefer-html").change_state(GLib.Variant.new_boolean(False))
     win.archive_selected()
 

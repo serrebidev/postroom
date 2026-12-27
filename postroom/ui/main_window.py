@@ -820,7 +820,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if m.date_ts:
             lines.append("Date: " + time.strftime("%A, %B %-d, %Y, %-I:%M %p", time.localtime(m.date_ts)))
         lines.append(f"Subject: {pm.subject or '(no subject)'}")
-        text = "\n".join(lines) + "\n\n" + (pm.text or "(This message has no text.)") + "\n"
+        header = "\n".join(lines) + "\n\n"
+        self._body_start = len(header)
+        text = header + (pm.text or "(This message has no text.)") + "\n"
         buf = self.body.get_buffer()
         buf.set_text(text)
         buf.place_cursor(buf.get_start_iter())
@@ -873,6 +875,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self.att_box.set_visible(False)
 
     def _reading_key(self, keyval, state):
+        if (keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods(state)
+                and self.shown and focus_within(self, self.body)):
+            buf = self.body.get_buffer()
+            pos = buf.get_iter_at_mark(buf.get_insert()).get_offset() - self._body_start
+            for start, end, url in self.shown[1].link_ranges:
+                if start <= pos < end:
+                    from .pickers import open_link
+                    open_link(self, url)
+                    return True
         if keyval == Gdk.KEY_Escape and not mods(state):
             self.focus_messages()
             return True

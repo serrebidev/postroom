@@ -167,6 +167,19 @@ class MimeTests(unittest.TestCase):
         self.assertNotIn("p{}", pm.text)
 
 
+    def test_link_ranges(self):
+        pm = mime.parse(b"See https://example.org, then https://example.org.")
+        self.assertEqual(len(pm.links), 1)
+        self.assertEqual(pm.link_ranges, [(4, 23, "https://example.org"),
+                                          (30, 49, "https://example.org")])
+
+        html = ('<p>More</p><br>  <a href="https://a"> More </a>'
+                '<p>é <a href="mailto:b@example.org">Mo<b>re</b><br>here</a></p>')
+        ranges = []
+        text, _ = mime.html_to_text(html, ranges)
+        self.assertEqual(text, "More\n\nMore\n\né More\nhere")
+        self.assertEqual(ranges, [(6, 10, "https://a"), (14, 23, "mailto:b@example.org")])
+
     def test_browser_page(self):
         pm = mime.parse(RAW)
         page = mime.browser_page(pm)

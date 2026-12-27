@@ -171,6 +171,7 @@ These match QuickMail's wherever QuickMail has the same command.
 | Alt+Down / Alt+Up | Next / previous unread |
 | Alt+I | Go to the Inbox |
 | Alt+A | Attachments of the open message |
+| Enter on a link in the message text | Open the link |
 | Ctrl+Shift+O | Links in the open message |
 | Ctrl+Shift+H | Switch between the plain text and formatted versions |
 | Ctrl+Shift+B | Open the message in your web browser |

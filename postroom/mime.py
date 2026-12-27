@@ -7,6 +7,7 @@ import email.header
 import html as html_lib
 import mimetypes
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from email import policy
 from email.message import EmailMessage
@@ -44,6 +45,7 @@ class ParsedMessage:
     references: str = ""
     text: str = ""
     links: list[Link] = field(default_factory=list)
+    link_ranges: list[tuple[int, int, str]] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     has_html: bool = False
     has_plain: bool = False
@@ -64,6 +66,8 @@ class _HtmlToText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.out: list[str] = []
         self.links: list[Link] = []
+        self.ranges: list[tuple[int, int, str]] = []
+        self.length = 0
         self.skip = 0
         self.pre = 0
         self.href: str | None = None
@@ -78,6 +82,7 @@ class _HtmlToText(HTMLParser):
         if not s:
             return
         self.out.append(s)
+        self.length += len(s)
         kept = len(s.rstrip("\n"))
         self._tail = len(s) - kept + (0 if kept else self._tail)
         self._any = True
@@ -108,6 +113,7 @@ class _HtmlToText(HTMLParser):
         elif tag in _BLOCK:
             self._nl(2 if tag in ("p", "h1", "h2", "h3", "table", "ul", "ol") else 1)
         elif tag == "a":
+            self.anchor_start = self.length
             self.href = (a.get("href") or "").strip()
             self.link_text = []
         elif tag == "img":
@@ -130,6 +136,7 @@ class _HtmlToText(HTMLParser):
             if self.href and re.match(r"(https?|mailto):", self.href, re.I):
                 text = " ".join("".join(self.link_text).split()) or self.href
                 self.links.append(Link(text, self.href))
+                self.ranges.append((self.anchor_start, self.length, self.href))
             self.href = None
         elif tag in _BLOCK:
             self._nl(2 if tag in ("p", "h1", "h2", "h3", "table", "ul", "ol") else 1)
@@ -143,21 +150,48 @@ class _HtmlToText(HTMLParser):
             self.link_text.append(data)
         self._add(data)
 
-    def text(self) -> str:
-        lines = [ln.strip() if not self.pre else ln.rstrip() for ln in "".join(self.out).split("\n")]
-        text = "\n".join(lines)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
+    def text(self, ranges=None) -> str:
+        raw = "".join(self.out)
+        lines = raw.split("\n")
+        clean = [ln.strip() if not self.pre else ln.rstrip() for ln in lines]
+        text = re.sub(r"\n{3,}", "\n\n", "\n".join(clean)).strip()
+        if ranges is None or not self.ranges:
+            return text
+
+        # Map anchors through line trimming and blank-line collapse. A label can
+        # occur in ordinary prose or point to different URLs in the same message.
+        starts, shifts = [], []
+        source = target = 0
+        for line, visible in zip(lines, clean):
+            if visible.strip():
+                content = visible.strip()
+                source_start = source + line.index(content)
+                target_start = text.index(content, target)
+                starts.append(source_start)
+                shifts.append(target_start - source_start)
+                target = target_start + len(content)
+            source += len(line) + 1
+
+        def offset(pos):
+            return pos + shifts[bisect_right(starts, pos) - 1]
+
+        for start, end, url in self.ranges:
+            label = raw[start:end]
+            if label.strip():
+                start += len(label) - len(label.lstrip())
+                end -= len(label) - len(label.rstrip())
+                ranges.append((offset(start), offset(end - 1) + 1, url))
+        return text
 
 
-def html_to_text(html: str) -> tuple[str, list[Link]]:
+def html_to_text(html: str, ranges=None) -> tuple[str, list[Link]]:
     p = _HtmlToText()
     try:
         p.feed(html)
         p.close()
     except Exception:  # noqa: BLE001 - never fail on bad markup
         pass
-    return p.text(), p.links
+    return p.text(ranges), p.links
 
 
 def _content(part) -> str:
@@ -180,10 +214,11 @@ def _content(part) -> str:
     return content
 
 
-def _links_in_text(text: str) -> list[Link]:
+def _links_in_text(text: str, ranges) -> list[Link]:
     seen, out = set(), []
-    for u in _URL_RE.findall(text):
-        u = u.rstrip(".,;:")
+    for match in _URL_RE.finditer(text):
+        u = match.group().rstrip(".,;:")
+        ranges.append((match.start(), match.start() + len(u), u))
         if u not in seen:
             seen.add(u)
             out.append(Link(u, u))
@@ -328,11 +363,11 @@ def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessa
         pm.html = _content(html)
         pm.inline_images = _inline_images(msg)
     if html is not None and (prefer_html or plain is None):
-        pm.text, pm.links = html_to_text(_content(html))
+        pm.text, pm.links = html_to_text(pm.html, pm.link_ranges)
     elif plain is not None:
         pm.text = "\n\n".join(t for t in (_content(p).replace("\r\n", "\n").strip()
                                            for p in _mixed_text_parts(msg, plain)) if t)
-        pm.links = _links_in_text(pm.text)
+        pm.links = _links_in_text(pm.text, pm.link_ranges)
         if html is not None and not pm.links:
             pm.links = html_to_text(_content(html))[1]
     elif not msg.is_multipart() and (msg.get_content_maintype() == "text" or not _is_file(msg, True)):
@@ -347,6 +382,8 @@ def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessa
             lines += [f"{k}: {v}" for k, v in (("From", sub.from_), ("Date", sub.date),
                                                ("Subject", sub.subject), ("To", sub.to)) if v]
             pm.text = "\n\n".join(t for t in (pm.text, "\n".join(lines) + "\n\n" + sub.text) if t)
+            base = len(pm.text) - len(sub.text)
+            pm.link_ranges.extend((base + a, base + b, url) for a, b, url in sub.link_ranges)
             pm.links += [link for link in sub.links if link.url not in {x.url for x in pm.links}]
     pm.attachments = _attachments(msg)
     return pm

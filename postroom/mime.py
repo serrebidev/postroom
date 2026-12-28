@@ -369,6 +369,7 @@ def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessa
     elif plain is not None:
         pm.text = "\n\n".join(t for t in (_content(p).replace("\r\n", "\n").strip()
                                            for p in _mixed_text_parts(msg, plain)) if t)
+        pm.text = re.sub(r"\n{3,}", "\n\n", pm.text)
         pm.links = _links_in_text(pm.text, pm.link_ranges)
         if html is not None and not pm.links:
             pm.links = html_to_text(_content(html))[1]
@@ -424,6 +425,49 @@ def _without_page_tags(html: str) -> str:
         html = cleaned
 
 
+def _reading_text(pm: ParsedMessage) -> tuple[str, list]:
+    """Text as Linda should hear it in the reading document. The stored text and
+    link list keep the sender's wording, so forwarding still has the addresses.
+
+    Plain mail often puts a label on one line and its address in angle brackets
+    on the next ("Check activity" then "<https://...>"). Read as written, Linda
+    says the brackets and then the whole long address as the link. Use the label
+    as the link text instead and drop that address line. An address in brackets
+    with no such label keeps its text, minus the brackets."""
+    text = pm.text
+    ranges = [[a, b, u] for a, b, u in pm.link_ranges]
+    for r in sorted(ranges, key=lambda x: x[0], reverse=True):
+        start, end, url = r
+        shown = text[start:end]
+        if not re.match(r"https?://\S+$", shown, re.I):
+            continue
+        bracketed = start > 0 and end < len(text) and text[start - 1] == "<" and text[end] == ">"
+        if not bracketed:
+            continue
+        before = text[:start - 1]
+        label, label_start = "", -1
+        if before.endswith("\n"):
+            label_start = before.rfind("\n", 0, len(before) - 1) + 1
+            label = before[label_start:-1].strip()
+            if not (1 <= len(label) <= 60 and "http" not in label.lower()
+                    and not label.endswith(tuple(".,;:!?"))
+                    and not any(a < label_start + len(label) and label_start < b
+                                for a, b, _ in ranges if (a, b) != (start, end))):
+                label, label_start = "", -1
+        if label:
+            at, old_len, new_text = label_start, end + 1 - label_start, label
+        else:
+            at, old_len, new_text = start - 1, end + 1 - (start - 1), shown
+        text = text[:at] + new_text + text[at + old_len:]
+        delta = len(new_text) - old_len
+        for rr in ranges:
+            if rr is not r and rr[0] >= at:
+                rr[0] += delta
+                rr[1] += delta
+        r[0], r[1] = at, at + len(new_text)
+    return text, sorted((tuple(r) for r in ranges), key=lambda x: x[0])
+
+
 def reading_page(header: str, pm: ParsedMessage, *, focus_body: bool = False) -> str:
     """Build a local document from the same text as the reader. Never embed sender markup."""
     esc = html_lib.escape
@@ -439,12 +483,13 @@ def reading_page(header: str, pm: ParsedMessage, *, focus_body: bool = False) ->
         # Focus the paragraph itself so Linda starts here and Up reaches the subject.
         '</p><p tabindex="-1" autofocus>' if focus_body else '</p><p>',
     ]
+    text, ranges = _reading_text(pm)
     pos = 0
-    for start, end, url in pm.link_ranges:
-        parts.append(esc(pm.text[pos:start]))
-        parts.append(f'<a href="{esc(url)}">{esc(pm.text[start:end])}</a>')
+    for start, end, url in ranges:
+        parts.append(esc(text[pos:start]))
+        parts.append(f'<a href="{esc(url)}">{esc(text[start:end])}</a>')
         pos = end
-    parts.append(esc(pm.text[pos:] if pm.text else "(This message has no text.)"))
+    parts.append(esc(text[pos:] if text else "(This message has no text.)"))
     parts.append("</p></body>")
     return "".join(parts)
 

@@ -55,6 +55,26 @@ class PrivateTests(unittest.TestCase):
         self.assertIn("default-src 'none'", page)
         self.assertIn('http-equiv="x-dns-prefetch-control" content="off"', page)
 
+    def test_plain_label_line_becomes_the_link_text(self):
+        pm = mime.parse(b"Content-Type: text/plain\r\n\r\n"
+                        b"A new sign-in on Linux\r\n\r\n\r\nserrebi101@gmail.com\r\n"
+                        b"Check activity\r\n<https://accounts.example/abc?x=1>\r\n\r\n"
+                        b"You can also see security activity at\r\n"
+                        b"https://myaccount.example/notifications\r\n")
+        self.assertNotIn("\n\n\n", pm.text)
+        self.assertIn("<https://accounts.example/abc?x=1>", pm.text)  # forwarding keeps it
+        page = mime.reading_page("", pm)
+        self.assertIn('<a href="https://accounts.example/abc?x=1">Check activity</a>', page)
+        self.assertNotIn("&lt;https://accounts.example", page)
+        self.assertIn('<a href="https://myaccount.example/notifications">'
+                      'https://myaccount.example/notifications</a>', page)
+
+    def test_bracketed_address_without_a_label_loses_only_the_brackets(self):
+        pm = mime.parse(b"Content-Type: text/plain\r\n\r\nSee <https://example.org/x> now\r\n")
+        page = mime.reading_page("", pm)
+        self.assertIn('<a href="https://example.org/x">https://example.org/x</a>', page)
+        self.assertNotIn("&lt;https://example.org", page)
+
     def test_browser_page_does_not_look_links_up_ahead(self):
         page = mime.browser_page(mime.parse(
             b"Content-Type: text/html\r\n\r\n<a href='https://tracker.example/x'>hi</a>"))

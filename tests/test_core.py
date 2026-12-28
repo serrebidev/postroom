@@ -2,6 +2,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 os.environ["POSTROOM_PROFILE"] = tempfile.mkdtemp()
 os.environ["POSTROOM_NO_KEYRING"] = "1"
@@ -295,6 +296,23 @@ class StoreTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_reader_preferences(self):
+        with tempfile.TemporaryDirectory() as profile, patch.dict(os.environ, POSTROOM_PROFILE=profile):
+            self._check_reader_preferences()
+
+    def _check_reader_preferences(self):
+        c = Config()
+        self.assertFalse(c.settings.prefer_html)
+        self.assertTrue(c.settings.remote_images)
+        self.assertFalse(c.settings.allow_scripts)
+        c.settings.prefer_html = True
+        c.settings.remote_images = False
+        c.settings.allow_scripts = True
+        c.save()
+        self.assertEqual(Config.load().settings, c.settings)
+        c.path.write_text('{"settings":{"allow_scripts":"false"}}')
+        self.assertFalse(Config.load().settings.allow_scripts)
+
     def test_save_load_and_password_file(self):
         c = Config()
         c.accounts.append(Account(name="Personal", email="me@gmail.com"))

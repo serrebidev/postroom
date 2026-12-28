@@ -270,6 +270,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.reader = Gtk.Stack(vexpand=True)
         self.reader.add_named(Gtk.ScrolledWindow(child=self.body), "text")
         self.web = None
+        self._web_open = False
         reading.append(self.reader)
         right.set_end_child(reading)
         fc = Gtk.EventControllerFocus()
@@ -333,12 +334,17 @@ class MainWindow(Gtk.ApplicationWindow):
             self.add_action(a)
         s = self.cfg.settings
         for name, value, fn in (("conversations", s.conversations, self._set_conversations),
-                                ("prefer-html", s.prefer_html, self._set_prefer_html),
                                 ("new-mail-sound", s.new_mail_sound, self._set_new_mail_sound),
                                 ("new-mail-announce", s.new_mail_announce,
                                  self._set_new_mail_announce)):
             a = Gio.SimpleAction.new_stateful(name, None, GLib.Variant.new_boolean(value))
             a.connect("change-state", lambda act, v, fn=fn: (act.set_state(v), fn(v.get_boolean())))
+            self.add_action(a)
+        for name in ("prefer-html", "remote-images", "allow-scripts"):
+            value = getattr(s, name.replace("-", "_")) is True
+            a = Gio.SimpleAction.new_stateful(name, None, GLib.Variant.new_boolean(value))
+            a.connect("change-state", self._display_setting)
+            a.set_enabled(name == "prefer-html" or WebKit is not None)
             self.add_action(a)
 
     def _build_shortcuts(self):
@@ -794,6 +800,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._show_timer:
             GLib.source_remove(self._show_timer)
             self._show_selected()
+        self._web_open = False
         self.focus_reading()
 
     def _show_selected(self):
@@ -824,7 +831,8 @@ class MainWindow(Gtk.ApplicationWindow):
             # message must not freeze the window while it is read through.
             return mime.parse(sess.fetch_body(m.folder, m.uid), prefer_html)
         sess.submit(fetch_and_read,
-                    on_done=lambda pm, m=m: self._body_loaded(m, pm),
+                    on_done=lambda pm, m=m: self._body_loaded(m, pm)
+                    if prefer_html == self.cfg.settings.prefer_html else None,
                     on_error=lambda e, m=m: self._body_failed(m, e))
         return GLib.SOURCE_REMOVE
 
@@ -851,17 +859,21 @@ class MainWindow(Gtk.ApplicationWindow):
         set_description(self.body, f"{len(pm.links)} links" if pm.links else "")
         if WebKit:
             if self.web is None:
-                settings = WebKit.Settings(enable_javascript=False, auto_load_images=False,
+                settings = WebKit.Settings(enable_javascript=False, enable_media=False,
+                                           enable_webrtc=False, enable_html5_local_storage=False,
                                            enable_tabs_to_links=True, enable_caret_browsing=True)
                 self.web = WebKit.WebView(settings=settings,
                                           network_session=WebKit.NetworkSession.new_ephemeral())
                 self.web.connect("decide-policy", self._navigation)
+                self.web.connect("permission-request", lambda _, request: request.deny() or True)
+                self.web.connect("run-file-chooser", lambda _, request: request.cancel() or True)
+                self.web.connect("script-dialog", lambda *_: True)
                 self.web.connect("notify::has-focus", self._web_focus)
                 self._keys(self.web, self._reading_key)
                 self.reader.add_named(self.web, "web")
             self._show_reader("web")
-            if not self.web.has_focus():
-                # Autofocus in an unfocused preview steals Linda's browse cursor from the list.
+            if not self._web_open:
+                # Previews must not fetch images, execute scripts or take Linda's focus.
                 self.web.load_html(mime.reading_page(header, pm), None)
         self.att_list.remove_all()
         for att in pm.attachments:
@@ -881,6 +893,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _show_reader(self, name):
         focused = focus_within(self, self.reader)
+        if name == "text" and self.web:
+            self._web_open = False
+            self.web.get_settings().set_enable_javascript(False)
+            self.web.load_html("", None)
         self.reader.set_visible_child_name(name)
         if focused:
             self.focus_reading()
@@ -888,8 +904,22 @@ class MainWindow(Gtk.ApplicationWindow):
     def _web_focus(self, view, _prop):
         # Loading while focused lets WebKit report document focus to AT-SPI.
         # Otherwise Linda only sees the surrounding GTK panel until the first Tab.
-        if view.has_focus() and self.shown:
-            view.load_html(mime.reading_page(self._header, self.shown[1], focus_body=True), None)
+        if view.has_focus() and self.shown and not self._web_open:
+            self._load_document()
+
+    def _load_document(self):
+        pm = self.shown[1]
+        settings = self.cfg.settings
+        html = settings.prefer_html is True and bool(pm.html.strip())
+        scripts = html and settings.allow_scripts is True
+        self.web.get_settings().set_enable_javascript(scripts)
+        if html:
+            page = mime.html_reading_page(self._header, pm,
+                                          remote_images=settings.remote_images is True, scripts=scripts)
+        else:
+            page = mime.reading_page(self._header, pm, focus_body=True)
+        self._web_open = True
+        self.web.load_html(page, None)
 
     def _navigation(self, view, decision, kind):
         if kind == WebKit.PolicyDecisionType.RESPONSE:
@@ -899,7 +929,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if uri == "about:blank" and action.get_navigation_type() == WebKit.NavigationType.OTHER:
             return False
         decision.ignore()
-        if (self.shown and action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED
+        if (self.shown and action.is_user_gesture()
+                and action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED
                 and uri.lower().startswith(("http://", "https://", "mailto:"))):
             from .pickers import open_link
             open_link(self, uri)
@@ -1525,12 +1556,35 @@ class MainWindow(Gtk.ApplicationWindow):
         self.say("Opening this message in your web browser. Pictures from the internet are "
                  "left out.")
 
-    def _set_prefer_html(self, on: bool):
-        self.cfg.settings.prefer_html = on
+    def _display_setting(self, action, value):
+        name = action.get_name()
+        on = value.get_boolean()
+        if name == "allow-scripts" and on:
+            self._confirm("Allow JavaScript in HTML mail?",
+                          "Every HTML message you open can run code from its sender. Scripts can "
+                          "change the message and send information through remote images when enabled.",
+                          "_Allow Scripts", lambda: self._apply_display_setting(action, value))
+            return
+        self._apply_display_setting(action, value)
+
+    def _apply_display_setting(self, action, value):
+        name = action.get_name()
+        on = value.get_boolean()
+        action.set_state(value)
+        setattr(self.cfg.settings, name.replace("-", "_"), on)
         self.cfg.save()
-        self.shown_key = None
-        self._show_selected()
-        self.say("Reading the formatted version" if on else "Reading the plain text version")
+        if name == "prefer-html":
+            self.shown_key = None
+            self._show_selected()
+            if on and not WebKit:
+                self.say("HTML shown as text. Install WebKitGTK 6.0 for HTML view.")
+            else:
+                self.say("HTML view" if on else "Text only")
+        else:
+            if self._web_open and self.shown and self.cfg.settings.prefer_html:
+                self._load_document()
+            label = "Remote images" if name == "remote-images" else "JavaScript"
+            self.say(f"{label} {'on' if on else 'off'} in HTML view")
 
     def update_contacts(self):
         sess = self._session()

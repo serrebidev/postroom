@@ -147,7 +147,8 @@ Delete: delete (move to Trash).  Ctrl+Shift+M: archive
 Ctrl+Q: mark as read.  Ctrl+U: mark as unread.  K: star or unstar
 Alt+Down / Alt+Up: next / previous unread message
 Ctrl+Shift+O: list the links in the open message
-Ctrl+Shift+H: switch between the plain text and formatted versions
+Ctrl+Shift+H: switch between Text Only and HTML View
+View menu: remote images are on by default in opened HTML mail. JavaScript is off by default.
 Ctrl+Shift+B: open the message in your web browser (nothing is fetched from the internet)
 F5: check for new mail
 

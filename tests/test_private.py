@@ -63,6 +63,24 @@ class PrivateTests(unittest.TestCase):
         self.assertIn('name="referrer" content="no-referrer"', head)
         self.assertLess(head.index("Content-Security-Policy"), head.index("x-dns-prefetch-control"))
 
+    def test_html_reader_options_are_independent(self):
+        pm = mime.parse(b'Content-Type: text/html\r\n\r\n'
+                        b'<h2>News</h2><img src="cid:logo"><img src="https://example.org/banner">'
+                        b'<meta http-equiv="refresh" content="5"><script>document.title="News"</script>')
+        pm.inline_images["logo"] = ("image/png", b"sample")
+        for images in (False, True):
+            for scripts in (False, True):
+                page = mime.html_reading_page("Subject: <img>", pm, remote_images=images, scripts=scripts)
+                self.assertEqual("img-src data: https: http:" in page, images)
+                self.assertEqual("script-src 'unsafe-inline'" in page, scripts)
+                self.assertIn("form-action 'none'", page)
+                self.assertIn("data:image/png;base64,", page)
+                self.assertIn("<h2>News</h2>", page)
+                self.assertIn("Subject: &lt;img&gt;", page)
+                self.assertNotIn('http-equiv="refresh"', page)
+        self.assertNotIn("example.org/banner", mime.reading_page("", pm))
+        self.assertIn(mime.BROWSER_POLICY, mime.browser_page(pm))
+
 
 if __name__ == "__main__":
     unittest.main()

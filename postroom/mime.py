@@ -51,6 +51,8 @@ class ParsedMessage:
     has_plain: bool = False
     #: The HTML body as it was sent, for opening in a web browser.
     html: str = ""
+    # Attached messages are appended to the text but are not in the HTML part.
+    attached_text: str = ""
     #: Pictures sent inside the message, by Content-ID: (content type, bytes).
     inline_images: dict[str, tuple[str, bytes]] = field(default_factory=dict)
 
@@ -372,6 +374,7 @@ def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessa
             pm.links = html_to_text(_content(html))[1]
     elif not msg.is_multipart() and (msg.get_content_maintype() == "text" or not _is_file(msg, True)):
         pm.text = _content(msg).strip()
+    body_end = len(pm.text)
     if _depth < _NESTED_DEPTH:
         for _part, inner in _attached_messages(msg):
             try:
@@ -385,6 +388,7 @@ def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessa
             base = len(pm.text) - len(sub.text)
             pm.link_ranges.extend((base + a, base + b, url) for a, b, url in sub.link_ranges)
             pm.links += [link for link in sub.links if link.url not in {x.url for x in pm.links}]
+    pm.attached_text = pm.text[body_end:]
     pm.attachments = _attachments(msg)
     return pm
 
@@ -445,6 +449,35 @@ def reading_page(header: str, pm: ParsedMessage, *, focus_body: bool = False) ->
     return "".join(parts)
 
 
+def _message_html(pm: ParsedMessage) -> str:
+    def inline(match):
+        image = pm.inline_images.get(match.group(1))
+        if image is None:
+            return match.group(0)
+        return f"data:{image[0]};base64,{base64.b64encode(image[1]).decode('ascii')}"
+    return re.sub(r"cid:([^\s\"'>)]+)", inline, _without_page_tags(pm.html))
+
+
+def html_reading_page(header: str, pm: ParsedMessage, *, remote_images: bool, scripts: bool) -> str:
+    """Only for an opened message in the ephemeral reader. Never use for exported files."""
+    images = "data: https: http:" if remote_images else "data:"
+    script = "'unsafe-inline'" if scripts else "'none'"
+    policy = (f"default-src 'none'; img-src {images}; script-src {script}; "
+              "style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; object-src 'none'")
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Message</title>'
+        f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+        '<meta http-equiv="x-dns-prefetch-control" content="off">'
+        '<meta name="referrer" content="no-referrer">'
+        '<style>body{font:1rem sans-serif;overflow-wrap:anywhere;margin:8px 12px}'
+        'img{max-width:100%;height:auto}</style>'
+        f'<p style="white-space:pre-wrap">{html_lib.escape(header.rstrip())}</p>'
+        # Making the entire container focusable hides its descendants from Linda's quick navigation.
+        '<p style="margin:0;height:0" tabindex="-1" autofocus>\u200b</p>'
+        f'<div>{_message_html(pm)}</div>'
+        f'<div style="white-space:pre-wrap">{html_lib.escape(pm.attached_text)}</div>')
+
+
 def browser_page(pm: ParsedMessage) -> str:
     """A web page of a message, for reading in a browser: the sender's HTML if there is any,
     otherwise the plain text, under a heading with the subject and who it is from. The
@@ -452,12 +485,7 @@ def browser_page(pm: ParsedMessage) -> str:
     _PAGE_TAGS. Links you follow yourself still work."""
     esc = html_lib.escape
     if pm.html:
-        def inline(match):
-            image = pm.inline_images.get(match.group(1))
-            if image is None:
-                return match.group(0)
-            return f"data:{image[0]};base64,{base64.b64encode(image[1]).decode('ascii')}"
-        body = re.sub(r"cid:([^\s\"'>)]+)", inline, _without_page_tags(pm.html))
+        body = _message_html(pm)
     else:
         body = f'<pre style="white-space: pre-wrap; font: inherit">{esc(pm.text)}</pre>'
     subject = pm.subject or "(no subject)"

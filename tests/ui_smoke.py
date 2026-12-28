@@ -172,6 +172,18 @@ def html_mode(win):
     if win.web:
         check("web document receives focus", win.web.has_focus())
         check("sender scripts disabled", not win.web.get_settings().get_enable_javascript())
+        scripts = win.lookup_action("allow-scripts")
+        with patch.object(win, "_confirm") as confirm:
+            scripts.change_state(GLib.Variant.new_boolean(True))
+            check("scripts wait for confirmation", not scripts.get_state().get_boolean())
+            confirm.call_args.args[-1]()
+        check("scripts enabled after confirmation", win.web.get_settings().get_enable_javascript())
+        scripts.change_state(GLib.Variant.new_boolean(False))
+        check("scripts disabled again", not win.web.get_settings().get_enable_javascript())
+        images = win.lookup_action("remote-images")
+        images.change_state(GLib.Variant.new_boolean(False))
+        check("image preference saved", not Config.load().settings.remote_images)
+        images.change_state(GLib.Variant.new_boolean(True))
         win._show_reader("text")  # Exercise the fallback on machines with WebKit too.
     buf = win.body.get_buffer()
     with patch("postroom.ui.pickers.open_link") as launch:

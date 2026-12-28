@@ -18,7 +18,20 @@ Enter opens a message at the start of its body. Press Up to read the subject and
 With WebKitGTK 6.0 installed, messages open as documents in the reading pane.
 Linda users can use K and Shift+K in browse mode to move between links. Tab and Shift+Tab
 also move between links. Press Enter to open one or Escape to return to the message list.
-Postroom builds the document from text and links, without loading sender scripts or images.
+Use **View, HTML View** or **Ctrl+Shift+H** to switch between Text Only and HTML View.
+Postroom remembers your choice. Text Only is the initial view and still supports links.
+HTML View preserves headings, lists, tables and embedded images when HTML is available.
+Selecting a message previews text. Open it to load the HTML.
+
+- **Load Remote Images in HTML** is on by default. Loading an image can tell the sender
+  when you open the message and reveal your IP address. Turn it off to keep only embedded images.
+- **Allow JavaScript in HTML** is off by default. Enabling it allows inline scripts in every
+  HTML message you open to read and change the displayed content. With remote images enabled,
+  scripts can send data through image requests. External script files stay blocked.
+
+These options apply to the reading pane. Ctrl+Shift+B still exports a page with remote
+images and scripts blocked.
+
 Without WebKitGTK, use Enter on a URL or link label in the text, or Ctrl+Shift+O for the link list.
 
 The first time it starts, the Add Account window opens. The Account type combo box
@@ -180,7 +193,7 @@ These match QuickMail's wherever QuickMail has the same command.
 | Alt+A | Attachments of the open message |
 | Enter on a link in the message text | Open the link |
 | Ctrl+Shift+O | Links in the open message |
-| Ctrl+Shift+H | Switch between the plain text and formatted versions |
+| Ctrl+Shift+H | Switch between Text Only and HTML View |
 | Ctrl+Shift+B | Open the message in your web browser |
 | Enter on an account | Open that account's Inbox |
 | F5 | Check for mail |

@@ -181,9 +181,10 @@ def html_mode(win):
         scripts.change_state(GLib.Variant.new_boolean(False))
         check("scripts disabled again", not win.web.get_settings().get_enable_javascript())
         images = win.lookup_action("remote-images")
-        images.change_state(GLib.Variant.new_boolean(False))
-        check("image preference saved", not Config.load().settings.remote_images)
+        check("remote images off by default", not images.get_state().get_boolean())
         images.change_state(GLib.Variant.new_boolean(True))
+        check("image preference saved", Config.load().settings.remote_images)
+        images.change_state(GLib.Variant.new_boolean(False))
         win._show_reader("text")  # Exercise the fallback on machines with WebKit too.
     buf = win.body.get_buffer()
     with patch("postroom.ui.pickers.open_link") as launch:

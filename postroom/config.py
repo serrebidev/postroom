@@ -73,7 +73,7 @@ class Account:
 class Settings:
     conversations: bool = True       # group the message list into conversations
     prefer_html: bool = False        # HTML view when the message has an HTML part
-    remote_images: bool = True
+    remote_images: bool = False      # off by default: loading one can report the open to the sender
     allow_scripts: bool = False
     mark_read_on_open: bool = True   # mark a message read when you open it (Enter / reading pane)
     check_minutes: int = 2           # how often to check for new mail

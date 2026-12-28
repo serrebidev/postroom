@@ -23,8 +23,9 @@ Postroom remembers your choice. Text Only is the initial view and still supports
 HTML View preserves headings, lists, tables and embedded images when HTML is available.
 Selecting a message previews text. Open it to load the HTML.
 
-- **Load Remote Images in HTML** is on by default. Loading an image can tell the sender
-  when you open the message and reveal your IP address. Turn it off to keep only embedded images.
+- **Load Remote Images in HTML** is off by default. Loading an image can tell the sender
+  when you open the message and reveal your IP address. Turn it on to load remote images;
+  with it off, only embedded images are shown.
 - **Allow JavaScript in HTML** is off by default. Enabling it allows inline scripts in every
   HTML message you open to read and change the displayed content. With remote images enabled,
   scripts can send data through image requests. External script files stay blocked.

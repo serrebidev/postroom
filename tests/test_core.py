@@ -303,10 +303,10 @@ class ConfigTests(unittest.TestCase):
     def _check_reader_preferences(self):
         c = Config()
         self.assertFalse(c.settings.prefer_html)
-        self.assertTrue(c.settings.remote_images)
+        self.assertFalse(c.settings.remote_images)
         self.assertFalse(c.settings.allow_scripts)
         c.settings.prefer_html = True
-        c.settings.remote_images = False
+        c.settings.remote_images = True
         c.settings.allow_scripts = True
         c.save()
         self.assertEqual(Config.load().settings, c.settings)

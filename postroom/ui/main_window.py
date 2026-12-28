@@ -159,6 +159,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._open_asked = 0.0
         self._read_when_loaded: tuple | None = None
         self._asking: set[str] = set()   # accounts being asked about the background check
+        self._outbox_inflight: set[str] = set()
         session.unexpected_error = self._unexpected
         self.set_default_size(self.cfg.settings.window_width, self.cfg.settings.window_height)
 
@@ -171,8 +172,12 @@ class MainWindow(Gtk.ApplicationWindow):
         GLib.timeout_add(1500, self._announce_drafts)
         if self.cfg.problem:
             GLib.timeout_add(2500, lambda: self.say(self.cfg.problem, important=True) or False)
+        rules_cfg = getattr(self.app, "rules_cfg", None)
+        if rules_cfg and rules_cfg.problem:
+            GLib.timeout_add(2800, lambda: self.say(rules_cfg.problem, important=True) or False)
         GLib.timeout_add(3500, lambda: self._ask_about_background() or False)
         GLib.timeout_add_seconds(max(1, self.cfg.settings.check_minutes) * 60, self._periodic_check)
+        GLib.timeout_add_seconds(5, self._periodic_outbox)
 
     # ===== construction =====================================================================
     def _build_ui(self):
@@ -327,6 +332,14 @@ class MainWindow(Gtk.ApplicationWindow):
             "add-account": self.add_account, "update-contacts": self.update_contacts,
             "edit-account": self.edit_account, "remove-account": self.remove_account,
             "shortcuts": self.show_shortcuts, "context-menu": self.popup_message_menu,
+            "create-rule": self.create_rule_from_selected,
+            "always-move-sender": lambda: self.quick_always_move(True),
+            "always-move-recipient": lambda: self.quick_always_move(False),
+            "explain-rules": self.explain_rules_for_selected,
+            "run-rules-now": self.open_run_rules_now,
+            "manage-rules": self.open_manage_rules,
+            "new-item-alerts": self.open_new_item_alerts,
+            "outbox": self.open_outbox,
         }
         for name, fn in simple.items():
             a = Gio.SimpleAction.new(name, None)
@@ -438,9 +451,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.sessions.pop(acct_id).shutdown()
         for a in self.cfg.accounts:
             if a.id not in self.sessions:
-                self.sessions[a.id] = AccountSession(a, self.store, self.app.drafts)
+                self.sessions[a.id] = AccountSession(
+                    a, self.store, self.app.drafts,
+                    getattr(self.app, "rules_cfg", None),
+                    getattr(self.app, "rules_state", None),
+                    self.cfg.settings,
+                )
             else:
                 self.sessions[a.id].account = a
+                self.sessions[a.id].settings = self.cfg.settings
         self.account_list.remove_all()
         target = None
         for a in self.cfg.accounts:
@@ -790,9 +809,25 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_message_selected(self, *_):
         if self._populating:
             return
+        self._refresh_rules_menu_labels()
         if self._show_timer:
             GLib.source_remove(self._show_timer)
         self._show_timer = GLib.timeout_add(120, self._show_selected)
+
+    def _refresh_rules_menu_labels(self):
+        if not hasattr(self.app, "rebuild_rules_submenu"):
+            return
+        it = self._selected_item()
+        if it is None:
+            self.app.rebuild_rules_submenu()
+            return
+        from email.utils import getaddresses, parseaddr
+        m = it.message
+        sender = parseaddr(m.from_addr)[1] or (m.from_addr if "@" in m.from_addr else "")
+        recips = [a for _, a in getaddresses([m.to, m.cc]) if "@" in a]
+        self.app.rebuild_rules_submenu(sender, recips[0] if recips else "")
+        label_menu_items(self.menubar)
+        label_menu_items(self.msg_menu)
 
     # ===== reading pane =====================================================================
     def _open_selected(self, *_):
@@ -1193,6 +1228,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def popup_message_menu(self):
         if self._selected_messages():
+            self._refresh_rules_menu_labels()
             self.msg_menu.popup()
 
     # ===== compose ==========================================================================
@@ -1226,21 +1262,29 @@ class MainWindow(Gtk.ApplicationWindow):
         self._with_parsed(lambda m, pm: self._open_compose(sending.forward(pm),
                                                            self.cfg.account(m.account_id)))
 
-    def _open_compose(self, draft, account: Account | None = None):
+    def _open_compose(self, draft, account: Account | None = None, outbox_original_due: float = 0.0):
         if not self.cfg.accounts:
             return self.say("Add an account first", important=True)
         from .compose import ComposeWindow
         if draft.id in self.composers:
             self.composers[draft.id].present()
             return
-        win = ComposeWindow(self, account or self.account or self.cfg.accounts[0], draft)
+        win = ComposeWindow(self, account or self.account or self.cfg.accounts[0], draft,
+                            outbox_original_due=outbox_original_due)
         self.composers[draft.id] = win
         win.present()
 
     def _announce_drafts(self):
         count = len(self.app.drafts.list())
+        rules_state = getattr(self.app, "rules_state", None)
+        outbox_n = len(rules_state.list_outbox()) if rules_state else 0
+        notes = []
         if count:
-            announce(self, f"{count} saved drafts. Open File, Saved Drafts to resume writing.")
+            notes.append(f"{count} saved drafts (File, Saved Drafts)")
+        if outbox_n:
+            notes.append(f"{outbox_n} scheduled message(s) in Outbox (File, Outbox)")
+        if notes:
+            announce(self, ". ".join(notes) + ".")
         return False
 
     def show_drafts(self):
@@ -1443,9 +1487,26 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _notify_new(self, acct: Account, result):
         """Chime and say who new mail is from. Never for a folder's first download, nor
-        for mail the background check told you about already."""
-        fresh = sorted((m for m in result.new if not m.seen and not self._told_in_background(m)),
-                       key=lambda m: m.date_ts)
+        for mail the background check told you about already, nor for mail moved or
+        suppressed by a mail rule."""
+        suppressed = getattr(result, "suppressed_uids", set()) or set()
+        for snd in getattr(result, "rule_sounds", ()) or ():
+            sounds.play_sound_file(snd)
+        for summary, body in getattr(result, "rule_notifications", ()) or ():
+            self._deliver_rule_notification(summary, body)
+        alerts_added = getattr(result, "rule_alerts_added", 0) or 0
+        if alerts_added:
+            # Never steal focus when background mail arrives; update status text calmly.
+            self._set_status(f"{alerts_added} new rule alert(s). Open View, New Item Alerts to review.")
+        for r_err in getattr(result, "rule_errors", ()) or ():
+            log.warning("rule processing error in %s: %s", acct.name, r_err)
+            self._set_status(f"Mail rule warning: {r_err}")
+
+        fresh = sorted(
+            (m for m in result.new
+             if not m.seen and m.uid not in suppressed and not self._told_in_background(m)),
+            key=lambda m: m.date_ts,
+        )
         if result.first or not fresh:
             return
         s = self.cfg.settings
@@ -1461,6 +1522,29 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             text = f"{where}{len(fresh)} new messages, the latest from {who}"
         self.say(text)
+
+    def _deliver_rule_notification(self, summary: str, body: str) -> None:
+        from .. import background
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error:
+            bus = None
+        if background.do_not_disturb(bus):
+            return
+        if bus is not None and background._has_owner(bus, background.NOTIFICATIONS):
+            try:
+                hints = {"desktop-entry": GLib.Variant("s", self.app.get_application_id() or ""),
+                         "category": GLib.Variant("s", "email.arrived"),
+                         "suppress-sound": GLib.Variant("b", True)}
+                bus.call_sync(background.NOTIFICATIONS, background.NOTIFICATIONS_PATH,
+                              background.NOTIFICATIONS, "Notify",
+                              GLib.Variant("(susssasa{sv}i)",
+                                           ("Postroom", 0, "mail-unread", summary, body, [], hints, -1)),
+                              GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 2000, None)
+                return
+            except GLib.Error:
+                pass
+        self._set_status(f"{summary}: {body}" if body else summary)
 
     def refresh(self):
         if self._search is not None:
@@ -1659,6 +1743,10 @@ class MainWindow(Gtk.ApplicationWindow):
             credentials.forget(acct)
             self.store.forget_account(acct.id)
             self.app.drafts.forget_account(acct.id)
+            if hasattr(self.app, "rules_cfg"):
+                self.app.rules_cfg.forget_account(acct.id)
+            if hasattr(self.app, "rules_state"):
+                self.app.rules_state.forget_account(acct.id)
             self.account = None
             self.folder = None
             self.folder_root.remove_all()
@@ -1780,6 +1868,121 @@ class MainWindow(Gtk.ApplicationWindow):
     def show_shortcuts(self):
         from .pickers import ShortcutsWindow
         ShortcutsWindow(self).present()
+
+    # ===== mail rules, alerts and Outbox ====================================================
+    def create_rule_from_selected(self):
+        msgs = self._selected_messages()
+        if not msgs:
+            return self.say("Select a message first, or use File, Manage Rules and Alerts")
+        from .rules_ui import CreateRuleWindow
+        is_sent = bool(self.folder and self.folder.special == "sent")
+        CreateRuleWindow(self, msgs, is_sent_folder=is_sent).present()
+
+    def open_rules_menu_for_parsed(self, pm: mime.ParsedMessage):
+        if not self.cfg.accounts:
+            return self.say("Add an account first", True)
+        acct = self.account or self.cfg.accounts[0]
+        syn = Message(account_id=acct.id, folder=self.folder.path if self.folder else "INBOX",
+                      uid=0, subject=pm.subject, from_addr=pm.from_, to=pm.to, cc=pm.cc)
+        from .rules_ui import CreateRuleWindow
+        CreateRuleWindow(self, [syn], is_sent_folder=True).present()
+
+    def quick_always_move(self, by_sender: bool):
+        msgs = self._selected_messages()
+        if not msgs:
+            return self.say("Select a message first")
+        from .rules_ui import QuickAlwaysMoveWindow
+        QuickAlwaysMoveWindow(self, msgs, by_sender=by_sender).present()
+
+    def explain_rules_for_selected(self):
+        it = self._selected_item()
+        if it is None:
+            return self.say("Select a message first")
+        from .rules_ui import ExplainRulesWindow
+        ExplainRulesWindow(self, it.message).present()
+
+    def open_run_rules_now(self):
+        if not self.cfg.accounts:
+            return self.say("Add an account first", True)
+        from .rules_ui import RunRulesWindow
+        RunRulesWindow(self, account=self.account or self.cfg.accounts[0],
+                       initial_folder=self.folder.path if self.folder else "INBOX",
+                       selected_messages=self._selected_messages() or None).present()
+
+    def open_manage_rules(self):
+        if not self.cfg.accounts:
+            return self.say("Add an account first", True)
+        from .rules_ui import RulesManagerWindow
+        RulesManagerWindow(self, initial_account=self.account or self.cfg.accounts[0]).present()
+
+    def open_new_item_alerts(self):
+        from .rules_ui import NewItemAlertsWindow
+        NewItemAlertsWindow(self).present()
+
+    def open_outbox(self):
+        from .rules_ui import OutboxWindow
+        OutboxWindow(self).present()
+
+    def _periodic_outbox(self):
+        self.dispatch_due_outbox()
+        return GLib.SOURCE_CONTINUE
+
+    def dispatch_due_outbox(self, force_draft_id: str | None = None):
+        rules_state = getattr(self.app, "rules_state", None)
+        if rules_state is None:
+            return
+        if force_draft_id:
+            item = rules_state.get_outbox_item(force_draft_id)
+            items = [item] if item else []
+        else:
+            items = rules_state.due_outbox()
+        for item in items:
+            did = item["draft_id"]
+            if did in self._outbox_inflight:
+                continue
+            acct = self.cfg.account(item["account"])
+            sess = self.sessions.get(item["account"]) if acct else None
+            if acct is None or sess is None:
+                rules_state.update_outbox_status(did, "failed", "Sending account is not available.")
+                continue
+            try:
+                _a, draft, _cur = self.app.drafts.load(did)
+            except KeyError:
+                rules_state.remove_outbox(did)
+                continue
+            self._outbox_inflight.add(did)
+            rules_state.update_outbox_status(did, "sending")
+
+            def _done(result, did=did, draft=draft, sess=sess, acct=acct):
+                self._outbox_inflight.discard(did)
+                if result and result.refused:
+                    rules_state.update_outbox_status(
+                        did, "partial",
+                        "Refused for: " + ", ".join(result.refused),
+                    )
+                    self._set_status(f"Outbox partial delivery for '{draft.subject}': refused {', '.join(result.refused)}")
+                    return
+                rules_state.remove_outbox(did)
+                self._set_status(f"Sent scheduled Outbox message: {draft.subject or '(no subject)'}")
+                if result is not None:
+                    sess.submit(
+                        sess.file_sent_copy, draft, result.raw,
+                        on_done=lambda w: w and self._set_status(w),
+                        on_error=lambda _e: self._set_status(
+                            "Scheduled message was sent, but its Sent copy could not be confirmed."
+                        ),
+                    )
+
+            def _err(err, did=did, draft=draft):
+                from .. import sending as _sending
+                self._outbox_inflight.discard(did)
+                if isinstance(err, _sending.DeliveryUncertain):
+                    rules_state.update_outbox_status(did, "uncertain", str(err))
+                else:
+                    rules_state.update_outbox_status(did, "failed", str(err))
+                self._set_status(f"Outbox send failed for '{draft.subject or '(no subject)'}': {plain_error(err)}")
+
+            sess.submit(sess.send, draft, on_done=_done, on_error=_err)
 
     def say(self, text: str, important: bool = False):
         self._set_status(text)

@@ -256,6 +256,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # Reading pane: attachments (when any), then the message as text.
         reading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        set_label(reading, "Message")
         self.reading_pane = reading
         self.att_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
         att_head = Gtk.Label(label="Attachments", xalign=0)
@@ -273,6 +274,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._keys(self.body, self._reading_key)
         self._keys(self.att_list, self._reading_key)
         self.reader = Gtk.Stack(vexpand=True)
+        set_label(self.reader, "Message")
         self.reader.add_named(Gtk.ScrolledWindow(child=self.body), "text")
         self.web = None
         self._web_open = False
@@ -899,6 +901,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                            enable_tabs_to_links=True, enable_caret_browsing=True)
                 self.web = WebKit.WebView(settings=settings,
                                           network_session=WebKit.NetworkSession.new_ephemeral())
+                set_label(self.web, "Message")
                 self.web.connect("decide-policy", self._navigation)
                 self.web.connect("permission-request", lambda _, request: request.deny() or True)
                 self.web.connect("run-file-chooser", lambda _, request: request.cancel() or True)

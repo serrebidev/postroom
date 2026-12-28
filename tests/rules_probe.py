@@ -35,10 +35,7 @@ KEYS = [
     ("Tab", "Tab"), ("Tab", "Tab"),
     ("Escape Create Rule", "Escape"),
     ("File menu", "alt+f"),
-    ("Down to Manage", "Down"), ("Down", "Down"), ("Down", "Down"),
-    ("Down", "Down"), ("Down", "Down"), ("Down", "Down"),
-    ("Down", "Down"),
-    ("Open Manage Rules", "Return"),
+    ("Seek Manage Rules", "SEEK_MANAGE"),
     ("Tab to New Rule", "Tab"),
     ("Open Wizard", "Return"),
     ("Tab", "Tab"), ("Tab", "Tab"), ("Tab", "Tab"), ("Tab", "Tab"),
@@ -48,6 +45,7 @@ KEYS = [
 ]
 
 log: list[str] = []
+latest_focus = [""]
 
 
 def describe(acc) -> str:
@@ -65,7 +63,9 @@ def describe(acc) -> str:
 
 def on_focus(event):
     if event.detail1:
-        log.append("  focus → " + describe(event.source))
+        text = describe(event.source)
+        latest_focus[0] = text
+        log.append("  focus → " + text)
 
 
 def on_announce(event):
@@ -92,9 +92,24 @@ def main():
             loop.quit()
             return False
         log.append(f"[{label}]")
+        if key == "SEEK_MANAGE":
+            seek_manage(0)
+            return False
         if key:
             subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=False)
         GLib.timeout_add(800, next_step)
+        return False
+
+    def seek_manage(tries):
+        if "Manage Rules and Alerts" in latest_focus[0]:
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=False)
+            GLib.timeout_add(800, next_step)
+            return False
+        if tries >= 12:
+            GLib.timeout_add(800, next_step)
+            return False
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Down"], check=False)
+        GLib.timeout_add(400, lambda: seek_manage(tries + 1))
         return False
 
     GLib.timeout_add(4000, next_step)

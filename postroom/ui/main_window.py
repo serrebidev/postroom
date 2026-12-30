@@ -1493,8 +1493,12 @@ class MainWindow(Gtk.ApplicationWindow):
         for mail the background check told you about already, nor for mail moved or
         suppressed by a mail rule."""
         suppressed = getattr(result, "suppressed_uids", set()) or set()
-        for snd in getattr(result, "rule_sounds", ()) or ():
-            sounds.play_sound_file(snd)
+        rule_sounds = list(dict.fromkeys(getattr(result, "rule_sounds", ()) or ()))
+        if rule_sounds:
+            # One refresh can match many rules and messages, each queueing its
+            # own sound; played together they talk over each other. A batch
+            # gets one sound: the first.
+            sounds.play_sound_file(rule_sounds[0])
         for summary, body in getattr(result, "rule_notifications", ()) or ():
             self._deliver_rule_notification(summary, body)
         alerts_added = getattr(result, "rule_alerts_added", 0) or 0
@@ -1930,6 +1934,30 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dispatch_due_outbox()
         return GLib.SOURCE_CONTINUE
 
+    _OUTBOX_MAX_ATTEMPTS = 5
+
+    def _outbox_send_failed(self, rules_state, item, draft, store_error: str,
+                            spoken_error: str | None = None):
+        """A scheduled send failed in a way that may pass (network down, server
+        busy): schedule another attempt with a growing delay and SAY what
+        happened. After the attempt cap the message is marked failed for good,
+        also spoken. DeliveryUncertain never comes here: it is never retried
+        automatically, because the message may already have been delivered."""
+        subject = draft.subject or "(no subject)"
+        attempts = int(item.get("attempts") or 0) + 1
+        if attempts > self._OUTBOX_MAX_ATTEMPTS:
+            rules_state.update_outbox_status(item["draft_id"], "failed", store_error)
+            self.say(f"Scheduled message '{subject}' could not be sent after "
+                     f"{self._OUTBOX_MAX_ATTEMPTS} tries and will not be tried again: "
+                     f"{spoken_error or store_error}", important=True)
+            return
+        delay = min(3600, 300 * (2 ** (attempts - 1)))
+        rules_state.retry_outbox(item["draft_id"], time.time() + delay, store_error)
+        when = time.strftime("%-I:%M %p", time.localtime(time.time() + delay))
+        self.say(f"Scheduled message '{subject}' failed to send: "
+                 f"{spoken_error or store_error}. It will be tried again at {when}.",
+                 important=True)
+
     def dispatch_due_outbox(self, force_draft_id: str | None = None):
         rules_state = getattr(self.app, "rules_state", None)
         if rules_state is None:
@@ -1943,15 +1971,25 @@ class MainWindow(Gtk.ApplicationWindow):
             did = item["draft_id"]
             if did in self._outbox_inflight:
                 continue
-            acct = self.cfg.account(item["account"])
-            sess = self.sessions.get(item["account"]) if acct else None
-            if acct is None or sess is None:
-                rules_state.update_outbox_status(did, "failed", "Sending account is not available.")
-                continue
             try:
                 _a, draft, _cur = self.app.drafts.load(did)
             except KeyError:
                 rules_state.remove_outbox(did)
+                continue
+            if did in self.composers:
+                # The person is writing in this draft at this moment (its
+                # window is open and autosaving). Never send it out from
+                # under them: it stays scheduled and goes on a later pass,
+                # once the window is closed or they send it themselves.
+                if force_draft_id:
+                    self.say("That message is open for editing. Close it to send it.",
+                             important=True)
+                continue
+            acct = self.cfg.account(item["account"])
+            sess = self.sessions.get(item["account"]) if acct else None
+            if acct is None or sess is None:
+                self._outbox_send_failed(rules_state, item, draft,
+                                         "Sending account is not available.")
                 continue
             self._outbox_inflight.add(did)
             rules_state.update_outbox_status(did, "sending")
@@ -1976,14 +2014,16 @@ class MainWindow(Gtk.ApplicationWindow):
                         ),
                     )
 
-            def _err(err, did=did, draft=draft):
+            def _err(err, did=did, draft=draft, item=item):
                 from .. import sending as _sending
                 self._outbox_inflight.discard(did)
                 if isinstance(err, _sending.DeliveryUncertain):
                     rules_state.update_outbox_status(did, "uncertain", str(err))
+                    self.say(f"Scheduled message '{draft.subject or '(no subject)'}' may or "
+                             f"may not have been sent: {plain_error(err)}. It will not be "
+                             "tried again automatically; check Sent first.", important=True)
                 else:
-                    rules_state.update_outbox_status(did, "failed", str(err))
-                self._set_status(f"Outbox send failed for '{draft.subject or '(no subject)'}': {plain_error(err)}")
+                    self._outbox_send_failed(rules_state, item, draft, str(err), plain_error(err))
 
             sess.submit(sess.send, draft, on_done=_done, on_error=_err)
 

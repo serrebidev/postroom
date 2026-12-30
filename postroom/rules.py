@@ -335,7 +335,6 @@ class Rule:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     name: str = ""
     account_id: str = ""
-    mailbox: str = "INBOX"
     direction: str = DIRECTION_INCOMING
     enabled: bool = True
     priority: int = 1
@@ -384,7 +383,6 @@ class Rule:
             "id": self.id,
             "name": self.name,
             "account_id": self.account_id,
-            "mailbox": self.mailbox,
             "direction": self.direction,
             "enabled": bool(self.enabled),
             "priority": int(self.priority),
@@ -425,7 +423,7 @@ class Rule:
         conds = RuleGroup.from_dict(data.get("conditions") or {"op": "all", "items": []})
         excs = RuleGroup.from_dict(data.get("exceptions") or {"op": "all", "items": []})
         known = {
-            "id", "name", "account_id", "mailbox", "direction", "enabled", "priority",
+            "id", "name", "account_id", "direction", "enabled", "priority",
             "execution_location", "this_computer_only", "machine_id", "conditions",
             "exceptions", "actions", "stop_processing", "template_id", "revision",
             "created_ts", "updated_ts", "needs_repair", "provider_id", "provider_etag",
@@ -440,7 +438,6 @@ class Rule:
             id=str(data.get("id") or uuid.uuid4().hex)[:128],
             name=str(data.get("name") or "").strip()[:256],
             account_id=str(data.get("account_id") or "").strip()[:128],
-            mailbox=str(data.get("mailbox") or "INBOX").strip()[:512],
             direction=direction,
             enabled=bool(data.get("enabled", True)),
             priority=max(1, int(data.get("priority") or 1)),
@@ -751,9 +748,6 @@ ACTION_SPECS: dict[str, ActionSpec] = {a.kind: a for a in (
     ActionSpec("reply_with_template", "Reply using a saved template", "respond", (DIRECTION_INCOMING,),
                dangerous_in_manual_run=True,
                help_text="Sends an automatic RFC 3834-compliant reply using a local template, with loop and cooldown protection."),
-    ActionSpec("server_reply", "Have server reply using specific message", "respond", (DIRECTION_INCOMING,),
-               dangerous_in_manual_run=True,
-               help_text="Server-generated vacation/auto-reply (requires a Sieve server supporting vacation)."),
 
     # --- Outgoing mail ---
     ActionSpec("add_cc", "Add Cc recipients", "outgoing", (DIRECTION_OUTGOING,),
@@ -2024,8 +2018,6 @@ def describe_action(action: RuleAction, folder_names: dict[str, str] | None = No
     if action.kind == "reply_with_template":
         tid = p.get("template_id") or ""
         return f"Reply using template '{tmap.get(tid, tid or '(choose template)')}' (local automatic reply)"
-    if action.kind == "server_reply":
-        return f"Server auto-reply with subject '{p.get('subject') or '(original subject)'}'"
     if action.kind == "delay_delivery":
         return f"Defer delivery by {p.get('minutes', 1)} minute(s)"
     return label
@@ -2245,9 +2237,6 @@ def validate_rule(
                 errors.append(ValidationErrorItem(f"{loc}:template", "Choose a reply template."))
             elif known_templates is not None and tid not in known_templates:
                 errors.append(ValidationErrorItem(f"{loc}:template", "The selected reply template no longer exists."))
-        elif act.kind == "server_reply":
-            if not str(p.get("body") or "").strip():
-                errors.append(ValidationErrorItem(f"{loc}:body", "Enter reply text for the server auto-reply."))
         elif act.kind == "delay_delivery":
             try:
                 mins = int(p.get("minutes"))

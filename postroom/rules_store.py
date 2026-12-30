@@ -361,6 +361,9 @@ class RulesStateStore:
     CREATE TABLE IF NOT EXISTS generated_echoes(
         account TEXT, folder TEXT, fingerprint TEXT, created_ts REAL,
         PRIMARY KEY(account, folder, fingerprint));
+    CREATE TABLE IF NOT EXISTS processed_fingerprints(
+        account TEXT, folder TEXT, fingerprint TEXT, processed_ts REAL,
+        PRIMARY KEY(account, folder, fingerprint));
     CREATE TABLE IF NOT EXISTS pending_messages(
         account TEXT, folder TEXT, uidvalidity INTEGER, uid INTEGER,
         missing_fields TEXT, retries INTEGER, next_retry_ts REAL, last_error TEXT,
@@ -390,7 +393,8 @@ class RulesStateStore:
         alert_text TEXT, created_ts REAL, dismissed INTEGER);
     CREATE TABLE IF NOT EXISTS outbox(
         draft_id TEXT PRIMARY KEY, account TEXT, due_ts REAL, original_due_ts REAL,
-        plan_json TEXT, status TEXT, last_error TEXT, created_ts REAL);
+        plan_json TEXT, status TEXT, last_error TEXT, created_ts REAL,
+        attempts INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS rule_stats(
         rule_id TEXT PRIMARY KEY, match_count INTEGER, last_match_ts REAL, last_error TEXT);
     CREATE TABLE IF NOT EXISTS history(
@@ -413,6 +417,10 @@ class RulesStateStore:
         with self.lock:
             self.db.executescript(self._SCHEMA)
             self.db.execute("PRAGMA journal_mode=WAL")
+            outbox_cols = [r[1] for r in self.db.execute("PRAGMA table_info(outbox)")]
+            if "attempts" not in outbox_cols:
+                self.db.execute(
+                    "ALTER TABLE outbox ADD COLUMN attempts INTEGER DEFAULT 0")
 
     def close(self) -> None:
         with self.lock:
@@ -468,6 +476,28 @@ class RulesStateStore:
         with self.lock:
             row = self.db.execute(
                 "SELECT 1 FROM generated_echoes WHERE account=? AND folder=? AND fingerprint=?",
+                (account, folder, fingerprint),
+            ).fetchone()
+        return row is not None
+
+    def mark_handled_fingerprint(self, account: str, folder: str, fingerprint: str) -> None:
+        """Remember that incoming rules have finished with this message in this
+        folder, identified by content rather than UID. A message the user (or
+        another client) moves back into the folder gets a new UID, so the UID
+        based processed record cannot recognise it; this one can."""
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO processed_fingerprints VALUES (?, ?, ?, ?)",
+                (account, folder, fingerprint, time.time()),
+            )
+            self.db.execute(
+                "DELETE FROM processed_fingerprints WHERE processed_ts < ?",
+                (time.time() - 90 * 86400,))
+
+    def was_handled_fingerprint(self, account: str, folder: str, fingerprint: str) -> bool:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT 1 FROM processed_fingerprints WHERE account=? AND folder=? AND fingerprint=?",
                 (account, folder, fingerprint),
             ).fetchone()
         return row is not None
@@ -674,54 +704,66 @@ class RulesStateStore:
                          else (existing[0] if existing else due_ts))
             created = float(existing[1] if existing else time.time())
             self.db.execute(
-                "INSERT OR REPLACE INTO outbox VALUES (?, ?, ?, ?, ?, 'scheduled', '', ?)",
+                "INSERT OR REPLACE INTO outbox (draft_id, account, due_ts, original_due_ts, "
+                "plan_json, status, last_error, created_ts, attempts) "
+                "VALUES (?, ?, ?, ?, ?, 'scheduled', '', ?, 0)",
                 (draft_id, account, float(due_ts), orig, json.dumps(plan), created),
             )
+
+    _OUTBOX_COLS = ("draft_id, account, due_ts, original_due_ts, plan_json, status, "
+                    "last_error, created_ts, attempts")
+
+    @staticmethod
+    def _outbox_dict(r: tuple) -> dict[str, Any]:
+        return {
+            "draft_id": r[0], "account": r[1], "due_ts": r[2], "original_due_ts": r[3],
+            "plan": json.loads(r[4] or "{}"), "status": r[5], "last_error": r[6],
+            "created_ts": r[7], "attempts": int(r[8] or 0),
+        }
 
     def get_outbox_item(self, draft_id: str) -> dict[str, Any] | None:
         with self.lock:
             r = self.db.execute(
-                "SELECT draft_id, account, due_ts, original_due_ts, plan_json, status, last_error, created_ts "
-                "FROM outbox WHERE draft_id=?",
+                f"SELECT {self._OUTBOX_COLS} FROM outbox WHERE draft_id=?",
                 (draft_id,),
             ).fetchone()
-        if not r:
-            return None
-        return {
-            "draft_id": r[0], "account": r[1], "due_ts": r[2], "original_due_ts": r[3],
-            "plan": json.loads(r[4] or "{}"), "status": r[5], "last_error": r[6], "created_ts": r[7],
-        }
+        return self._outbox_dict(r) if r else None
 
     def list_outbox(self, account: str | None = None) -> list[dict[str, Any]]:
         with self.lock:
             if account:
                 rows = self.db.execute(
-                    "SELECT draft_id, account, due_ts, original_due_ts, plan_json, status, last_error, created_ts "
-                    "FROM outbox WHERE account=? ORDER BY due_ts ASC",
+                    f"SELECT {self._OUTBOX_COLS} FROM outbox WHERE account=? ORDER BY due_ts ASC",
                     (account,),
                 ).fetchall()
             else:
                 rows = self.db.execute(
-                    "SELECT draft_id, account, due_ts, original_due_ts, plan_json, status, last_error, created_ts "
-                    "FROM outbox ORDER BY due_ts ASC",
+                    f"SELECT {self._OUTBOX_COLS} FROM outbox ORDER BY due_ts ASC",
                 ).fetchall()
-        return [{
-            "draft_id": r[0], "account": r[1], "due_ts": r[2], "original_due_ts": r[3],
-            "plan": json.loads(r[4] or "{}"), "status": r[5], "last_error": r[6], "created_ts": r[7],
-        } for r in rows]
+        return [self._outbox_dict(r) for r in rows]
 
     def due_outbox(self, now_ts: float | None = None) -> list[dict[str, Any]]:
         now = now_ts if now_ts is not None else time.time()
         with self.lock:
             rows = self.db.execute(
-                "SELECT draft_id, account, due_ts, original_due_ts, plan_json, status, last_error, created_ts "
-                "FROM outbox WHERE status='scheduled' AND due_ts <= ? ORDER BY due_ts ASC",
+                f"SELECT {self._OUTBOX_COLS} FROM outbox WHERE status='scheduled' AND due_ts <= ? "
+                "ORDER BY due_ts ASC",
                 (now,),
             ).fetchall()
-        return [{
-            "draft_id": r[0], "account": r[1], "due_ts": r[2], "original_due_ts": r[3],
-            "plan": json.loads(r[4] or "{}"), "status": r[5], "last_error": r[6], "created_ts": r[7],
-        } for r in rows]
+        return [self._outbox_dict(r) for r in rows]
+
+    def retry_outbox(self, draft_id: str, due_ts: float, error: str = "") -> int:
+        """Put a failed scheduled send back to 'scheduled' for another attempt at
+        `due_ts`, counting the attempt. Returns the new attempt count."""
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE outbox SET status='scheduled', due_ts=?, last_error=?, "
+                "attempts=COALESCE(attempts, 0) + 1 WHERE draft_id=?",
+                (float(due_ts), error[:400], draft_id),
+            )
+            row = self.db.execute(
+                "SELECT attempts FROM outbox WHERE draft_id=?", (draft_id,)).fetchone()
+        return int(row[0]) if row else 0
 
     def update_outbox_status(self, draft_id: str, status: str, error: str = "") -> None:
         with self.lock, self.db:

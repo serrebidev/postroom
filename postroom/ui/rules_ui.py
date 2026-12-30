@@ -925,7 +925,6 @@ class CreateRuleWindow(Gtk.Window):
         fmap = _folder_display_map(_folders_for_account(self.main_win, self.account.id))
         rule = Rule(
             account_id=self.account.id,
-            mailbox=self.source_folders[0],
             direction=DIRECTION_INCOMING,
             conditions=RuleGroup("all", conds),
             actions=acts,
@@ -1114,7 +1113,6 @@ class QuickAlwaysMoveWindow(Gtk.Window):
         dest: Folder = row.folder
         rule = Rule(
             account_id=self.account.id,
-            mailbox=self.source_folder,
             direction=DIRECTION_INCOMING,
             conditions=RuleGroup("all", [cond]),
             actions=[RuleAction("move_to_folder", {"folder": dest.path})],
@@ -1729,11 +1727,6 @@ class ActionEditorWindow(Gtk.Window):
         set_label(self.template_entry, "Chosen reply template")
         self._update_template_label()
 
-        self.srv_subj = Gtk.Entry(text=str(init_act.params.get("subject") or "Automatic reply"))
-        set_label(self.srv_subj, "Server auto-reply subject")
-        self.srv_body = Gtk.Entry(text=str(init_act.params.get("body") or ""))
-        set_label(self.srv_body, "Server auto-reply message")
-
         self.delay_spin = Gtk.SpinButton.new_with_range(1, 120, 1)
         self.delay_spin.set_value(float(init_act.params.get("minutes") or 2))
         set_label(self.delay_spin, "Defer delivery minutes (1 to 120)")
@@ -1867,16 +1860,6 @@ class ActionEditorWindow(Gtk.Window):
             ))
             self.params_box.append(row)
 
-        elif k == "server_reply":
-            self.params_box.append(Gtk.Label(
-                label="Server-side vacation reply (requires ManageSieve vacation capability):",
-                wrap=True, xalign=0,
-            ))
-            self.params_box.append(Gtk.Label(label="Reply subject:", xalign=0))
-            self.params_box.append(self.srv_subj)
-            self.params_box.append(Gtk.Label(label="Reply body:", xalign=0))
-            self.params_box.append(self.srv_body)
-
         elif k == "delay_delivery":
             self.params_box.append(Gtk.Label(label="Defer delivery by minutes (1 to 120):", xalign=0))
             self.params_box.append(self.delay_spin)
@@ -1924,9 +1907,6 @@ class ActionEditorWindow(Gtk.Window):
             params["text"] = self.alert_entry.get_text().strip() or "Rule alert"
         elif k == "reply_with_template":
             params["template_id"] = self._selected_template_id
-        elif k == "server_reply":
-            params["subject"] = self.srv_subj.get_text().strip()
-            params["body"] = self.srv_body.get_text().strip()
         elif k == "delay_delivery":
             params["minutes"] = int(self.delay_spin.get_value_as_int())
 
@@ -2070,7 +2050,7 @@ class RuleWizardWindow(Gtk.Window):
     def _current_account(self) -> Account:
         return next((a for a in self.accounts if a.id == self.rule.account_id), self.accounts[0])
 
-    # --- Step 1: Account, Mailbox, Direction, Template ---
+    # --- Step 1: Account, Direction, Template ---
     def _build_step1(self) -> None:
         p = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         grid = Gtk.Grid(column_spacing=10, row_spacing=6)
@@ -2086,12 +2066,9 @@ class RuleWizardWindow(Gtk.Window):
         self.dir_dd.set_selected(0 if self.rule.direction == DIRECTION_INCOMING else 1)
         self.dir_dd.connect("notify::selected", self._direction_changed)
 
-        self.mailbox_entry = Gtk.Entry(text=self.rule.mailbox or "INBOX", hexpand=True)
-
         for i, (lt, w) in enumerate((
             ("_Account", self.acct_dd),
             ("Rule _direction", self.dir_dd),
-            ("Default _mailbox / folder", self.mailbox_entry),
         )):
             l = Gtk.Label(label=lt, use_underline=True, mnemonic_widget=w, xalign=0)
             set_label(w, lt.replace("_", ""))
@@ -2133,7 +2110,6 @@ class RuleWizardWindow(Gtk.Window):
 
     def _step1_changed(self, *_) -> None:
         self.rule.account_id = self.accounts[self.acct_dd.get_selected()].id
-        self.rule.mailbox = self.mailbox_entry.get_text().strip() or "INBOX"
         self._refresh_step5_provider_info()
         self._update_summary()
 
@@ -2489,7 +2465,6 @@ class RuleWizardWindow(Gtk.Window):
             self._show_err("This server rule is read-only and cannot be saved.", 4)
             return
         self.rule.name = self.name_entry.get_text().strip()
-        self.rule.mailbox = self.mailbox_entry.get_text().strip() or "INBOX"
         self.rule.priority = int(self.prio_spin.get_value_as_int())
         self.rule.enabled = self.chk_enabled.get_active()
         self.rule.this_computer_only = self.chk_this_pc.get_active()
@@ -2574,7 +2549,7 @@ class RuleWizardWindow(Gtk.Window):
         if run_now:
             RunRulesWindow(
                 self.main_win, account=acct,
-                initial_folder=self.main_win.folder.path if self.main_win.folder else saved.mailbox,
+                initial_folder=self.main_win.folder.path if self.main_win.folder else "INBOX",
                 preselected_rule_ids={saved.id},
             ).present()
 
@@ -3376,7 +3351,7 @@ class RulesManagerWindow(Gtk.Window):
             return
         RunRulesWindow(
             self.main_win, account=self._account(),
-            initial_folder=self.main_win.folder.path if self.main_win.folder else r.mailbox,
+            initial_folder=self.main_win.folder.path if self.main_win.folder else "INBOX",
             preselected_rule_ids={r.id},
         ).present()
 
@@ -3449,9 +3424,10 @@ class RunRulesWindow(Gtk.Window):
         pick_f = Gtk.Button(label="Choose _Folder…", use_underline=True)
         pick_f.connect("clicked", lambda *_: RuleFolderPickerWindow(
             self, main_win, self._account(), "Choose Folder to Run Rules On",
-            lambda f: (setattr(self, "_target_folder", f.path), self.folder_entry.set_text(f.path)),
+            self._folder_picked,
         ).present())
         self.chk_subfolders = Gtk.CheckButton(label="Include _subfolders", use_underline=True, active=False)
+        self.chk_subfolders.connect("toggled", self._invalidate_preview)
         for w in (Gtk.Label(label="Account:"), self.acct_dd, Gtk.Label(label="Folder:"),
                   self.folder_entry, pick_f, self.chk_subfolders):
             top.append(w)
@@ -3475,6 +3451,10 @@ class RunRulesWindow(Gtk.Window):
         for w in (self.read_dd, self.since_entry, self.before_entry, self.chk_sel_only):
             f_row.append(w)
         outer.append(f_row)
+        self.read_dd.connect("notify::selected", self._invalidate_preview)
+        self.since_entry.connect("changed", self._invalidate_preview)
+        self.before_entry.connect("changed", self._invalidate_preview)
+        self.chk_sel_only.connect("toggled", self._invalidate_preview)
 
         # Checklist of rules (independent of automatic enablement!)
         r_bar = Gtk.Box(spacing=8)
@@ -3499,6 +3479,7 @@ class RunRulesWindow(Gtk.Window):
         self.chk_allow_del = Gtk.CheckButton(label="Authorize permanent _deletion", use_underline=True, active=False)
         for w in (self.chk_allow_send, self.chk_allow_print, self.chk_allow_del):
             safe_box.append(w)
+            w.connect("toggled", self._invalidate_preview)
         outer.append(safe_box)
 
         # Execution buttons (Preview is primary default!)
@@ -3550,9 +3531,32 @@ class RunRulesWindow(Gtk.Window):
     def _account(self) -> Account:
         return self.accounts[self.acct_dd.get_selected()]
 
+    def _folder_picked(self, folder) -> None:
+        self._target_folder = folder.path
+        self.folder_entry.set_text(folder.path)
+        self._invalidate_preview()
+
+    def _invalidate_preview(self, *_) -> None:
+        """The stored preview describes the account, folder, filters, rule
+        selection and authorisations exactly as they were when it ran. The
+        engine already refuses to apply when a chosen RULE was edited since
+        the preview (expected revisions), but it cannot see these window
+        inputs: change any of them and the preview is stale, so drop it.
+        Applying afterwards then asks for a fresh preview instead of quoting
+        numbers from a run over a different folder or selection. A completed
+        APPLY report is kept: its Undo and Retry refer to work really done."""
+        self.last_preview_revisions = {}
+        if self.last_report is not None and self.last_report.preview:
+            self.last_report = None
+            self.retry_btn.set_sensitive(False)
+            self.summary_lbl.set_text(
+                "The preview no longer applies: the account, folder, filters, rule "
+                "selection or authorisations changed. Preview again to see the new plan.")
+
     def _account_changed(self, *_) -> None:
         self._target_folder = "INBOX"
         self.folder_entry.set_text("INBOX")
+        self._invalidate_preview()
         self._populate_rules()
 
     def _populate_rules(self) -> None:
@@ -3566,6 +3570,7 @@ class RunRulesWindow(Gtk.Window):
             lbl = f"#{r.priority} {r.name} ({'enabled' if r.enabled else 'disabled'}{', needs repair' if r.needs_repair else ''})"
             cb = Gtk.CheckButton(label=lbl, active=checked, sensitive=not bool(r.needs_repair))
             set_label(cb, f"Include rule {lbl} in manual run")
+            cb.connect("toggled", self._invalidate_preview)
             row = Gtk.ListBoxRow()
             row.set_child(cb)
             self.rules_list.append(row)

@@ -232,7 +232,13 @@ class AccountSession:
         acct = self.account.id
         # Baseline management: never replay historical mail on initial sync, re-add, or cache rebuild.
         baseline = self.rules_state.baseline(acct, path, uidvalidity)
-        if not prev_cached_uids:
+        if baseline is None and not prev_cached_uids:
+            # No baseline was ever recorded for this folder: this is its first
+            # sync, so everything visible is historical mail. Record the
+            # baseline and run nothing. An EMPTY CACHE ALONE is not a first
+            # sync: when a baseline exists (for example 0, recorded while the
+            # folder was empty, or any value surviving a cache rebuild) the
+            # mail above it is new and must be evaluated below.
             max_uid = max((m.uid for m in new_msgs), default=0)
             self.rules_state.set_baseline(acct, path, uidvalidity, max_uid)
             return
@@ -303,6 +309,15 @@ class AccountSession:
                 self.rules_state.mark_processed(acct, path, uidvalidity, m.uid)
                 res.suppressed_uids.add(m.uid)
                 continue
+            if self.rules_state.was_handled_fingerprint(acct, path, fp):
+                # Rules already finished with this message in this folder once.
+                # It is back under a NEW UID (the user, or another client, moved
+                # it out and back), which the UID-keyed processed record cannot
+                # recognise; the content fingerprint can. Never run the rules
+                # on it a second time.
+                self.rules_state.mark_processed(acct, path, uidvalidity, m.uid)
+                res.suppressed_uids.add(m.uid)
+                continue
             try:
                 cats, fup, _imp = self.rules_state.get_message_meta(acct, path, m.uid)
                 cached_body = self.store.body(acct, path, m.uid)
@@ -351,6 +366,7 @@ class AccountSession:
                 )
                 if not outcome.pending:
                     self.rules_state.mark_processed(acct, path, uidvalidity, m.uid)
+                    self.rules_state.mark_handled_fingerprint(acct, path, fp)
                 if outcome.changed:
                     res.changed = True
                 if outcome.moved_or_deleted:

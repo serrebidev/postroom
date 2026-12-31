@@ -299,6 +299,38 @@ class SessionRulesTests(unittest.TestCase):
         self.assertIn(uid, FakeClient.mailbox.folders["INBOX"])
         self.assertEqual(self.state.baseline(self.acct.id, "INBOX", 1), uid)
 
+    def test_first_sync_mail_moved_back_in_is_not_processed(self):
+        # The maintainer's reproduction: mail that was there at the first
+        # sync is passed over, but remembered. Moved out and back in under
+        # a new UID it must not be treated as new.
+        raw = _raw(780, "Ann Lee <ann@example.com>", "Old mail", "body", time.time(), "tx")
+        uid1, msgs1 = self._add_and_fetch(raw)
+        self._run([], msgs1)
+        self.assertIn(uid1, FakeClient.mailbox.folders["INBOX"])
+        del FakeClient.mailbox.folders["INBOX"][uid1]
+        uid2, msgs2 = self._add_and_fetch(raw)
+        self.assertNotEqual(uid1, uid2)
+        res2 = self._run([uid1], msgs2)
+        self.assertIn(uid2, FakeClient.mailbox.folders["INBOX"])  # not filed
+        self.assertIn(uid2, res2.suppressed_uids)
+
+    def test_mail_arriving_while_no_rule_is_on_is_not_processed_later(self):
+        self.state.set_baseline(self.acct.id, "INBOX", 1, 0)
+        raw = _raw(781, "Ann Lee <ann@example.com>", "While off", "body", time.time(), "tx")
+        uid1, msgs1 = self._add_and_fetch(raw)
+        rules_now = self.cfg.rules
+        self.cfg.rules = []
+        try:
+            self._run([], msgs1)
+        finally:
+            self.cfg.rules = rules_now
+        self.assertIn(uid1, FakeClient.mailbox.folders["INBOX"])
+        del FakeClient.mailbox.folders["INBOX"][uid1]
+        uid2, msgs2 = self._add_and_fetch(raw)
+        res2 = self._run([uid1], msgs2)
+        self.assertIn(uid2, FakeClient.mailbox.folders["INBOX"])  # not filed
+        self.assertIn(uid2, res2.suppressed_uids)
+
     def test_mail_moved_back_in_is_not_processed_twice(self):
         self.state.set_baseline(self.acct.id, "INBOX", 1, 0)
         raw = _raw(779, "Ann Lee <ann@example.com>", "Once only", "body", time.time(), "tx")

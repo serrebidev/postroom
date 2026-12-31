@@ -485,14 +485,28 @@ class RulesStateStore:
         folder, identified by content rather than UID. A message the user (or
         another client) moves back into the folder gets a new UID, so the UID
         based processed record cannot recognise it; this one can."""
+        self.mark_seen_fingerprints(account, folder, [fingerprint])
+
+    def mark_seen_fingerprints(self, account: str, folder: str, fingerprints) -> None:
+        """Remember messages the rules must never act on in this folder:
+        ones they have finished with, and ones they deliberately passed over
+        (historical mail at the first sync, mail that arrived while no rule
+        was on, pre-existing mail when rules were first installed). Without
+        the passed-over records, such a message moved out and back in under
+        a new UID looks brand new and the rules act on it as if it were.
+
+        Records are kept indefinitely, not pruned after a fixed number of
+        days: old mail can come back at any age, and each record is only a
+        short hash, so keeping them costs almost nothing."""
+        fps = [fp for fp in fingerprints if fp]
+        if not fps:
+            return
+        now = time.time()
         with self.lock, self.db:
-            self.db.execute(
+            self.db.executemany(
                 "INSERT OR REPLACE INTO processed_fingerprints VALUES (?, ?, ?, ?)",
-                (account, folder, fingerprint, time.time()),
+                [(account, folder, fp, now) for fp in fps],
             )
-            self.db.execute(
-                "DELETE FROM processed_fingerprints WHERE processed_ts < ?",
-                (time.time() - 90 * 86400,))
 
     def was_handled_fingerprint(self, account: str, folder: str, fingerprint: str) -> bool:
         with self.lock:

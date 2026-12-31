@@ -230,6 +230,17 @@ class AccountSession:
         if self.rules_cfg is None or self.rules_state is None:
             return
         acct = self.account.id
+
+        def remember_passed_over(msgs) -> None:
+            # Mail the rules pass over must still be remembered by content
+            # fingerprint. If it is later moved out and back in it gets a
+            # new UID above the baseline, and without a fingerprint record
+            # the rules would act on it as if it were brand new.
+            self.rules_state.mark_seen_fingerprints(
+                acct, path,
+                [self.rules_state.echo_fingerprint(m.message_id, m.subject, m.from_addr, m.size)
+                 for m in msgs])
+
         # Baseline management: never replay historical mail on initial sync, re-add, or cache rebuild.
         baseline = self.rules_state.baseline(acct, path, uidvalidity)
         if baseline is None and not prev_cached_uids:
@@ -240,6 +251,7 @@ class AccountSession:
             # folder was empty, or any value surviving a cache rebuild) the
             # mail above it is new and must be evaluated below.
             max_uid = max((m.uid for m in new_msgs), default=0)
+            remember_passed_over(new_msgs)
             self.rules_state.set_baseline(acct, path, uidvalidity, max_uid)
             return
         if baseline is None:
@@ -247,6 +259,9 @@ class AccountSession:
             # while genuine deliveries arriving above prev_cached_uids[-1] ARE processed!
             baseline = prev_cached_uids[-1]
             self.rules_state.set_baseline(acct, path, uidvalidity, baseline)
+            cached_uids = set(prev_cached_uids)
+            remember_passed_over(
+                [m for m in self.store.messages(acct, path) if m.uid in cached_uids])
 
         new_top = max([baseline] + [m.uid for m in new_msgs])
         if not self._is_inbox_folder(path):
@@ -260,6 +275,10 @@ class AccountSession:
         active_rules = [r for r in self.rules_cfg.rules_for(acct, DIRECTION_INCOMING) if r.enabled]
         due_pending_uids = self.rules_state.due_pending(acct, path, uidvalidity)
         if not active_rules and not due_pending_uids:
+            # No rule is on: the new mail is passed over, but remembered by
+            # fingerprint, so turning a rule on later does not make this
+            # mail fair game if it leaves and comes back under a new UID.
+            remember_passed_over([m for m in new_msgs if m.uid > baseline])
             self.rules_state.set_baseline(acct, path, uidvalidity, new_top)
             return
 
